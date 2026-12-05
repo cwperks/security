@@ -31,7 +31,7 @@ import org.opensearch.core.common.transport.TransportAddress;
 import org.opensearch.security.auditlog.AuditLog;
 import org.opensearch.security.configuration.AdminDNs;
 import org.opensearch.security.configuration.ClusterInfoHolder;
-import org.opensearch.security.filter.GrpcRequestChannel;
+import org.opensearch.security.filter.GrpcRequest;
 import org.opensearch.security.http.HTTPBasicAuthenticator;
 import org.opensearch.security.http.HTTPProxyAuthenticator;
 import org.opensearch.security.http.XFFResolver;
@@ -49,7 +49,6 @@ import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
 import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -93,13 +92,13 @@ public class BackendRegistryGrpcAuthTest {
 
     @Test
     public void testGrpcAuthenticateWithNoCredentials() {
-        GrpcRequestChannel request = createTestRequest(new HashMap<>());
+        GrpcRequest request = createTestRequest(new HashMap<>());
 
-        boolean result = backendRegistry.authenticate(request);
+        var response = backendRegistry.authenticate(request);
 
-        assertFalse("Authentication should fail without credentials - No auth domains", result);
-        assertTrue("Should have queued error response", request.getQueuedResponse().isPresent());
-        assertEquals("Should return 401 Unauthorized", 401, request.getQueuedResponse().get().getStatus());
+        assertTrue("Authentication should fail without credentials - No auth domains", response.isPresent());
+
+        assertEquals("Should return 401 Unauthorized", 401, response.orElseThrow().getStatus());
     }
 
     @Test
@@ -107,13 +106,13 @@ public class BackendRegistryGrpcAuthTest {
         Map<String, String> headers = new HashMap<>();
         headers.put("authorization", "");
 
-        GrpcRequestChannel request = createTestRequest(headers);
+        GrpcRequest request = createTestRequest(headers);
 
-        boolean result = backendRegistry.authenticate(request);
+        var response = backendRegistry.authenticate(request);
 
-        assertFalse("Authentication should fail with empty authorization header", result);
-        assertTrue("Should have queued error response", request.getQueuedResponse().isPresent());
-        assertEquals("Should return 401 Unauthorized", 401, request.getQueuedResponse().get().getStatus());
+        assertTrue("Authentication should fail with empty authorization header", response.isPresent());
+
+        assertEquals("Should return 401 Unauthorized", 401, response.orElseThrow().getStatus());
     }
 
     @Test
@@ -129,18 +128,18 @@ public class BackendRegistryGrpcAuthTest {
         Map<String, String> headers = new HashMap<>();
         headers.put("authorization", "Bearer " + validJwt);
 
-        GrpcRequestChannel request = createTestRequest(headers);
+        GrpcRequest request = createTestRequest(headers);
 
-        boolean result = backendRegistry.authenticate(request);
+        var response = backendRegistry.authenticate(request);
 
         /*
         Since the BackendRegistry doesn't have JWT configured in these tests, it will reject the request.
         We would like to test a valid JWT but mocking the DynamicConfigModel is complex and more easily covered in
         integration tests. Here we just confirm a valid JWT produces 401 with no auth domains configured.
          */
-        assertFalse("Authentication should fail without JWT configuration", result);
-        assertTrue("Should have queued error response", request.getQueuedResponse().isPresent());
-        assertEquals("Should return 401 Unauthorized", 401, request.getQueuedResponse().get().getStatus());
+        assertTrue("Authentication should fail without JWT configuration", response.isPresent());
+
+        assertEquals("Should return 401 Unauthorized", 401, response.orElseThrow().getStatus());
     }
 
     @Test
@@ -152,9 +151,9 @@ public class BackendRegistryGrpcAuthTest {
         Map<String, String> headers = new HashMap<>();
         headers.put("authorization", "Basic " + base64Credentials);
 
-        GrpcRequestChannel request = createTestRequest(headers);
+        GrpcRequest request = createTestRequest(headers);
 
-        boolean result = backendRegistry.authenticate(request);
+        var response = backendRegistry.authenticate(request);
 
         /*
         Since the BackendRegistry doesn't have Basic Auth configured in these tests, it will reject the request.
@@ -162,9 +161,9 @@ public class BackendRegistryGrpcAuthTest {
         integration tests. Here we just confirm valid Basic Auth produces 401 with no auth domains configured.
         This test verifies that Basic Auth is now in GRPC_SUPPORTED_AUTH and will be processed (not skipped).
          */
-        assertFalse("Authentication should fail without Basic Auth configuration", result);
-        assertTrue("Should have queued error response", request.getQueuedResponse().isPresent());
-        assertEquals("Should return 401 Unauthorized", 401, request.getQueuedResponse().get().getStatus());
+        assertTrue("Authentication should fail without Basic Auth configuration", response.isPresent());
+
+        assertEquals("Should return 401 Unauthorized", 401, response.orElseThrow().getStatus());
     }
 
     @Test
@@ -173,13 +172,13 @@ public class BackendRegistryGrpcAuthTest {
         Map<String, String> headers = new HashMap<>();
         headers.put("authorization", "Basic not-valid-base64!");
 
-        GrpcRequestChannel request = createTestRequest(headers);
+        GrpcRequest request = createTestRequest(headers);
 
-        boolean result = backendRegistry.authenticate(request);
+        var response = backendRegistry.authenticate(request);
 
-        assertFalse("Authentication should fail with malformed Basic Auth", result);
-        assertTrue("Should have queued error response", request.getQueuedResponse().isPresent());
-        assertEquals("Should return 401 Unauthorized", 401, request.getQueuedResponse().get().getStatus());
+        assertTrue("Authentication should fail with malformed Basic Auth", response.isPresent());
+
+        assertEquals("Should return 401 Unauthorized", 401, response.orElseThrow().getStatus());
     }
 
     @Test
@@ -191,13 +190,13 @@ public class BackendRegistryGrpcAuthTest {
         Map<String, String> headers = new HashMap<>();
         headers.put("authorization", "Basic " + base64Credentials);
 
-        GrpcRequestChannel request = createTestRequest(headers);
+        GrpcRequest request = createTestRequest(headers);
 
-        boolean result = backendRegistry.authenticate(request);
+        var response = backendRegistry.authenticate(request);
 
-        assertFalse("Authentication should fail with missing password", result);
-        assertTrue("Should have queued error response", request.getQueuedResponse().isPresent());
-        assertEquals("Should return 401 Unauthorized", 401, request.getQueuedResponse().get().getStatus());
+        assertTrue("Authentication should fail with missing password", response.isPresent());
+
+        assertEquals("Should return 401 Unauthorized", 401, response.orElseThrow().getStatus());
     }
 
     @Test
@@ -227,11 +226,11 @@ public class BackendRegistryGrpcAuthTest {
         Map<String, String> headers = new HashMap<>();
         headers.put("authorization", "Basic " + base64Credentials);
 
-        GrpcRequestChannel request = createTestRequest(headers);
-        boolean result = backendRegistry.authenticate(request);
+        GrpcRequest request = createTestRequest(headers);
+        var response = backendRegistry.authenticate(request);
 
-        assertTrue("Authentication should succeed with valid Basic Auth and configured domain", result);
-        assertFalse("Should not have queued an error response", request.getQueuedResponse().isPresent());
+        assertTrue("Authentication should succeed with valid Basic Auth and configured domain", response.isEmpty());
+
     }
 
     @Test
@@ -272,11 +271,11 @@ public class BackendRegistryGrpcAuthTest {
         headers.put("x-proxy-user", "kratos-grpc-service");
         headers.put("x-proxy-roles", "admin,search-user");
 
-        GrpcRequestChannel request = createTestRequest(headers);
-        boolean result = backendRegistry.authenticate(request);
+        GrpcRequest request = createTestRequest(headers);
+        var response = backendRegistry.authenticate(request);
 
-        assertTrue("Authentication should succeed with valid proxy headers and configured proxy_auth_domain", result);
-        assertFalse("Should not have queued an error response", request.getQueuedResponse().isPresent());
+        assertTrue("Authentication should succeed with valid proxy headers and configured proxy_auth_domain", response.isEmpty());
+
 
         User authedUser = threadPool.getThreadContext().getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER);
         assertEquals("kratos-grpc-service", authedUser.getName());
@@ -305,21 +304,21 @@ public class BackendRegistryGrpcAuthTest {
         when(mockDcm.getHostsResolverMode()).thenReturn("ip-only");
         backendRegistry.onDynamicConfigModelChanged(mockDcm);
 
-        GrpcRequestChannel request = createTestRequest(new HashMap<>());
-        boolean result = backendRegistry.authenticate(request);
+        GrpcRequest request = createTestRequest(new HashMap<>());
+        var response = backendRegistry.authenticate(request);
 
-        assertFalse(result);
-        assertTrue(request.getQueuedResponse().isPresent());
-        assertEquals(401, request.getQueuedResponse().get().getStatus());
+        assertTrue(response.isPresent());
+
+        assertEquals(401, response.orElseThrow().getStatus());
     }
 
-    private GrpcRequestChannel createTestRequest(Map<String, String> headerMap) {
+    private GrpcRequest createTestRequest(Map<String, String> headerMap) {
         Metadata metadata = new Metadata();
         for (Map.Entry<String, String> entry : headerMap.entrySet()) {
             Metadata.Key<String> key = Metadata.Key.of(entry.getKey(), Metadata.ASCII_STRING_MARSHALLER);
             metadata.put(key, entry.getValue());
         }
         ServerCall<?, ?> serverCall = mock(ServerCall.class);
-        return new GrpcRequestChannel(serverCall, metadata);
+        return new GrpcRequest(serverCall, metadata);
     }
 }

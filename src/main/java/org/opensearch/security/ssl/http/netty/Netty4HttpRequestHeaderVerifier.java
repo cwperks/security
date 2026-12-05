@@ -17,12 +17,12 @@ import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.http.netty4.Netty4Http3ServerTransport;
 import org.opensearch.http.netty4.Netty4HttpChannel;
 import org.opensearch.http.netty4.Netty4HttpServerTransport;
-import org.opensearch.security.filter.SecurityRequestChannel;
-import org.opensearch.security.filter.SecurityRequestChannelUnsupported;
+import org.opensearch.security.filter.SecurityRequest;
 import org.opensearch.security.filter.SecurityRequestFactory;
 import org.opensearch.security.filter.SecurityResponse;
 import org.opensearch.security.filter.SecurityRestFilter;
 import org.opensearch.security.filter.SecurityRestUtils;
+import org.opensearch.security.filter.UnsupportedSecurityRequestException;
 import org.opensearch.security.ssl.OpenSearchSecuritySSLPlugin;
 import org.opensearch.security.ssl.transport.SSLConfig;
 import org.opensearch.security.support.ConfigConstants;
@@ -83,26 +83,24 @@ public class Netty4HttpRequestHeaderVerifier extends SimpleChannelInboundHandler
 
         final Netty4HttpChannel httpChannel = getHttpChannel(ctx);
 
-        final SecurityRequestChannel requestChannel = SecurityRequestFactory.from(msg, httpChannel);
+        final SecurityRequest securityRequest = SecurityRequestFactory.from(msg, httpChannel);
         ThreadContext threadContext = threadPool.getThreadContext();
         try (ThreadContext.StoredContext ignore = threadPool.getThreadContext().stashContext()) {
             injectUser(msg, threadContext);
 
-            // If request channel is completed and a response is sent, then there was a failure during authentication
-            restFilter.checkAndAuthenticateRequest(requestChannel);
+            final var authenticationFailure = restFilter.checkAndAuthenticateRequest(securityRequest);
 
-            ctx.channel().attr(Netty4HttpRequestHeaderVerifier.UNCONSUMED_PARAMS).set(requestChannel.getUnconsumedParams());
+            ctx.channel().attr(Netty4HttpRequestHeaderVerifier.UNCONSUMED_PARAMS).set(securityRequest.getUnconsumedParams());
 
             ThreadContext.StoredContext contextToRestore = threadPool.getThreadContext().newStoredContext(false, true);
             ctx.channel().attr(Netty4HttpRequestHeaderVerifier.CONTEXT_TO_RESTORE).set(contextToRestore);
 
-            requestChannel.getQueuedResponse()
-                .ifPresent(response -> ctx.channel().attr(Netty4HttpRequestHeaderVerifier.EARLY_RESPONSE).set(response));
+            authenticationFailure.ifPresent(response -> ctx.channel().attr(Netty4HttpRequestHeaderVerifier.EARLY_RESPONSE).set(response));
 
-            boolean shouldSkipAuthentication = SecurityRestUtils.shouldSkipAuthentication(requestChannel);
-            boolean shouldDecompress = !shouldSkipAuthentication && requestChannel.getQueuedResponse().isEmpty();
+            boolean shouldSkipAuthentication = SecurityRestUtils.shouldSkipAuthentication(securityRequest);
+            boolean shouldDecompress = !shouldSkipAuthentication && authenticationFailure.isEmpty();
 
-            if (requestChannel.getQueuedResponse().isEmpty() || shouldSkipAuthentication) {
+            if (authenticationFailure.isEmpty() || shouldSkipAuthentication) {
                 // Only allow decompression on authenticated requests that also aren't one of those ^
                 ctx.channel().attr(Netty4HttpRequestHeaderVerifier.SHOULD_DECOMPRESS).set(Boolean.valueOf(shouldDecompress));
                 ctx.channel().attr(Netty4HttpRequestHeaderVerifier.IS_AUTHENTICATED).set(Boolean.TRUE);
@@ -110,8 +108,8 @@ public class Netty4HttpRequestHeaderVerifier extends SimpleChannelInboundHandler
         } catch (final OpenSearchSecurityException e) {
             final SecurityResponse earlyResponse = new SecurityResponse(ExceptionsHelper.status(e).getStatus(), e);
             ctx.channel().attr(Netty4HttpRequestHeaderVerifier.EARLY_RESPONSE).set(earlyResponse);
-        } catch (final SecurityRequestChannelUnsupported srcu) {
-            // Use defaults for unsupported channels
+        } catch (final UnsupportedSecurityRequestException e) {
+            // Defer authentication when the authenticator needs the request body.
         } finally {
             ctx.fireChannelRead(msg);
         }

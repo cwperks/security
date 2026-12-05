@@ -25,6 +25,7 @@ import org.opensearch.security.ssl.OpenSearchSecuritySSLPlugin;
 import org.opensearch.security.support.ConfigConstants;
 import org.opensearch.transport.grpc.spi.GrpcInterceptorProvider;
 
+import io.grpc.Status;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 
@@ -94,5 +95,27 @@ public class SecurityGrpcFilterTest extends LuceneTestCase {
         } catch (Exception e) {
             assertTrue(e.getMessage().contains("GuiceHolder") || e instanceof NullPointerException);
         }
+    }
+
+    @Test
+    public void testHttpToGrpcStatusMappings() {
+        assertEquals(Status.Code.OK, SecurityGrpcFilter.toGrpcStatus(new SecurityResponse(200, "")).getCode());
+        assertEquals(Status.Code.INVALID_ARGUMENT, SecurityGrpcFilter.toGrpcStatus(new SecurityResponse(400, "")).getCode());
+        assertEquals(Status.Code.UNAUTHENTICATED, SecurityGrpcFilter.toGrpcStatus(new SecurityResponse(401, "")).getCode());
+        assertEquals(Status.Code.PERMISSION_DENIED, SecurityGrpcFilter.toGrpcStatus(new SecurityResponse(403, "")).getCode());
+        assertEquals(Status.Code.NOT_FOUND, SecurityGrpcFilter.toGrpcStatus(new SecurityResponse(404, "")).getCode());
+        assertEquals(Status.Code.UNIMPLEMENTED, SecurityGrpcFilter.toGrpcStatus(new SecurityResponse(405, "")).getCode());
+        assertEquals(Status.Code.DEADLINE_EXCEEDED, SecurityGrpcFilter.toGrpcStatus(new SecurityResponse(408, "")).getCode());
+        assertEquals(Status.Code.ABORTED, SecurityGrpcFilter.toGrpcStatus(new SecurityResponse(409, "")).getCode());
+        assertEquals(Status.Code.OUT_OF_RANGE, SecurityGrpcFilter.toGrpcStatus(new SecurityResponse(413, "")).getCode());
+        assertEquals(Status.Code.RESOURCE_EXHAUSTED, SecurityGrpcFilter.toGrpcStatus(new SecurityResponse(429, "")).getCode());
+        assertEquals(Status.Code.INTERNAL, SecurityGrpcFilter.toGrpcStatus(new SecurityResponse(500, "")).getCode());
+        assertEquals(Status.Code.UNAVAILABLE, SecurityGrpcFilter.toGrpcStatus(new SecurityResponse(503, "")).getCode());
+        assertEquals(Status.Code.FAILED_PRECONDITION, SecurityGrpcFilter.toGrpcStatus(new SecurityResponse(411, "")).getCode());
+        assertEquals(Status.Code.UNKNOWN, SecurityGrpcFilter.toGrpcStatus(new SecurityResponse(999, "")).getCode());
+        assertEquals(
+            "Authentication failed",
+            SecurityGrpcFilter.toGrpcStatus(new SecurityResponse(401, "Authentication failed")).getDescription()
+        );
     }
 }
