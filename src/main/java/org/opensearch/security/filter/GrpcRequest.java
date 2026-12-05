@@ -26,20 +26,17 @@ import org.opensearch.rest.RestRequest.Method;
 import io.grpc.Grpc;
 import io.grpc.Metadata;
 import io.grpc.ServerCall;
-import io.grpc.Status;
 
 /**
- * gRPC implementation of SecurityRequestChannel.
- * While the SecurityRequestChannel does not align perfectly with the gRPC protocol the usage is largely analogous.
+ * Adapts gRPC request metadata to the security request interface.
  * Unsupported fields and concepts will throw exceptions to prevent unintended usage.
  */
-public class GrpcRequestChannel implements SecurityRequestChannel {
+public class GrpcRequest implements SecurityRequest {
 
     private final ServerCall<?, ?> serverCall;
     private final Map<String, List<String>> headers;
-    private Optional<SecurityResponse> queuedResponse = Optional.empty();
 
-    public GrpcRequestChannel(ServerCall<?, ?> serverCall, Metadata metadata) {
+    public GrpcRequest(ServerCall<?, ?> serverCall, Metadata metadata) {
         this.serverCall = serverCall;
         this.headers = extractHeaders(metadata);
     }
@@ -150,56 +147,4 @@ public class GrpcRequestChannel implements SecurityRequestChannel {
         return Set.of();
     }
 
-    /**
-     * @param response set an error response for this request.
-     */
-    @Override
-    public void queueForSending(SecurityResponse response) {
-        this.queuedResponse = Optional.of(response);
-    }
-
-    /**
-     * Fetch queued SecurityResponse response.
-     * Note the SecurityResponse encapsulates the REST response and HTTP error code.
-     * Please see getQueuedResponseGrpcStatus for the purpose of returning a gRPC error and reason to clients.
-     * @return return the queued response, if any.
-     */
-    @Override
-    public Optional<SecurityResponse> getQueuedResponse() {
-        return queuedResponse;
-    }
-
-    /**
-     * Translate REST error code to gRPC status and include error body as description.
-     * @return io.grpc.Status representation of SecurityResponse.
-     */
-    public io.grpc.Status getQueuedResponseGrpcStatus() {
-        return queuedResponse.map(
-            securityResponse -> mapToGrpcStatus(securityResponse.getStatus()).withDescription(securityResponse.getBody())
-        ).orElse(Status.INTERNAL);
-    }
-
-    /**
-     * Map HTTP status codes to gRPC Status enum.
-     * Please find full HTTP -> gRPC mappings here:
-     * https://github.com/opensearch-project/OpenSearch/issues/18926
-     */
-    private io.grpc.Status mapToGrpcStatus(int httpStatus) {
-        return switch (httpStatus) {
-            case 100, 101, 200, 201, 202, 203, 204, 205, 206 -> Status.OK;
-            case 300, 301, 302, 303, 304, 305, 307, 411, 412, 417, 423, 424 -> Status.FAILED_PRECONDITION;
-            case 400, 406, 414, 415, 421, 422 -> Status.INVALID_ARGUMENT;
-            case 401, 407 -> Status.UNAUTHENTICATED;
-            case 402, 403 -> Status.PERMISSION_DENIED;
-            case 404, 410 -> Status.NOT_FOUND;
-            case 405, 501, 505 -> Status.UNIMPLEMENTED;
-            case 408, 504 -> Status.DEADLINE_EXCEEDED;
-            case 409 -> Status.ABORTED;
-            case 413, 416 -> Status.OUT_OF_RANGE;
-            case 429, 507 -> Status.RESOURCE_EXHAUSTED;
-            case 500 -> Status.INTERNAL;
-            case 502, 503 -> Status.UNAVAILABLE;
-            default -> Status.UNKNOWN;
-        };
-    }
 }

@@ -38,7 +38,7 @@ import org.opensearch.security.auditlog.AuditLog;
 import org.opensearch.security.auth.limiting.AddressBasedRateLimiter;
 import org.opensearch.security.configuration.AdminDNs;
 import org.opensearch.security.configuration.ClusterInfoHolder;
-import org.opensearch.security.filter.SecurityRequestChannel;
+import org.opensearch.security.filter.SecurityRequest;
 import org.opensearch.security.filter.SecurityResponse;
 import org.opensearch.security.http.HTTPBasicAuthenticator;
 import org.opensearch.security.http.XFFResolver;
@@ -122,7 +122,7 @@ public class BackendRegistryTest {
         when(adminDns.isRestImpersonationAllowed(eq("testuser"), any())).thenReturn(true);
         for (String username : List.of("plugin:example", "token:example")) {
             try (ThreadContext.StoredContext ignored = threadPool.getThreadContext().stashContext()) {
-                TestSecurityRequestChannel request = requestWithBasicAuth("testuser", "correct-password");
+                TestSecurityRequest request = requestWithBasicAuth("testuser", "correct-password");
                 request.headers.put("opendistro_security_impersonate_as", List.of(username));
                 OpenSearchSecurityException exception = assertThrows(
                     OpenSearchSecurityException.class,
@@ -142,12 +142,12 @@ public class BackendRegistryTest {
         AuthDomain samlAuthDomain = samlAuthDomain(2);
         configureAuthDomains(basicAuthDomain, samlAuthDomain);
 
-        TestSecurityRequestChannel request = requestWithBasicAuth("testuser", "wrong-password");
-        boolean authenticated = backendRegistry.authenticate(request);
+        TestSecurityRequest request = requestWithBasicAuth("testuser", "wrong-password");
+        var response = backendRegistry.authenticate(request);
 
-        assertFalse("Authentication should fail when Basic Auth backend rejects credentials", authenticated);
-        assertTrue("SAML challenge should queue a redirect response", request.getQueuedResponse().isPresent());
-        assertEquals("SAML challenge should return redirect response", 302, request.getQueuedResponse().get().getStatus());
+        assertTrue("Authentication should fail when Basic Auth backend rejects credentials", response.isPresent());
+
+        assertEquals("SAML challenge should return redirect response", 302, response.orElseThrow().getStatus());
         verify(auditLog).logFailedLogin(eq("testuser"), eq(false), isNull(), same(request));
     }
 
@@ -156,12 +156,12 @@ public class BackendRegistryTest {
         AuthDomain samlAuthDomain = samlAuthDomain(1);
         configureAuthDomains(samlAuthDomain);
 
-        TestSecurityRequestChannel request = new TestSecurityRequestChannel(Collections.emptyMap());
-        boolean authenticated = backendRegistry.authenticate(request);
+        TestSecurityRequest request = new TestSecurityRequest(Collections.emptyMap());
+        var response = backendRegistry.authenticate(request);
 
-        assertFalse("Authentication should fail while SAML redirects", authenticated);
-        assertTrue("SAML challenge should queue a redirect response", request.getQueuedResponse().isPresent());
-        assertEquals("SAML challenge should return redirect response", 302, request.getQueuedResponse().get().getStatus());
+        assertTrue("Authentication should fail while SAML redirects", response.isPresent());
+
+        assertEquals("SAML challenge should return redirect response", 302, response.orElseThrow().getStatus());
         verify(auditLog, never()).logFailedLogin(any(), anyBoolean(), any(), any());
     }
 
@@ -170,12 +170,12 @@ public class BackendRegistryTest {
         AuthDomain basicAuthDomain = basicAuthDomain(rejectingBackend(), true, 1);
         configureAuthDomains(basicAuthDomain);
 
-        TestSecurityRequestChannel request = new TestSecurityRequestChannel(Collections.emptyMap());
-        boolean authenticated = backendRegistry.authenticate(request);
+        TestSecurityRequest request = new TestSecurityRequest(Collections.emptyMap());
+        var response = backendRegistry.authenticate(request);
 
-        assertFalse("Authentication should fail when Basic Auth credentials are missing", authenticated);
-        assertTrue("Basic Auth challenge should queue a response", request.getQueuedResponse().isPresent());
-        assertEquals("Basic Auth challenge should return unauthorized response", 401, request.getQueuedResponse().get().getStatus());
+        assertTrue("Authentication should fail when Basic Auth credentials are missing", response.isPresent());
+
+        assertEquals("Basic Auth challenge should return unauthorized response", 401, response.orElseThrow().getStatus());
         verify(auditLog).logFailedLogin(eq("<NONE>"), eq(false), isNull(), same(request));
     }
 
@@ -185,11 +185,11 @@ public class BackendRegistryTest {
         AuthDomain samlAuthDomain = samlAuthDomain(2);
         configureAuthDomains(basicAuthDomain, samlAuthDomain);
 
-        TestSecurityRequestChannel request = requestWithBasicAuth("testuser", "correct-password");
-        boolean authenticated = backendRegistry.authenticate(request);
+        TestSecurityRequest request = requestWithBasicAuth("testuser", "correct-password");
+        var response = backendRegistry.authenticate(request);
 
-        assertTrue("Authentication should succeed when Basic Auth backend accepts credentials", authenticated);
-        assertFalse("Successful authentication should not queue a challenge response", request.getQueuedResponse().isPresent());
+        assertTrue("Authentication should succeed when Basic Auth backend accepts credentials", response.isEmpty());
+
         verify(auditLog, never()).logFailedLogin(any(), anyBoolean(), any(), any());
     }
 
@@ -198,12 +198,12 @@ public class BackendRegistryTest {
         AuthDomain basicAuthDomain = basicAuthDomain(rejectingBackend(), false, 1);
         configureAuthDomains(basicAuthDomain);
 
-        TestSecurityRequestChannel request = requestWithBasicAuth("testuser", "wrong-password");
-        boolean authenticated = backendRegistry.authenticate(request);
+        TestSecurityRequest request = requestWithBasicAuth("testuser", "wrong-password");
+        var response = backendRegistry.authenticate(request);
 
-        assertFalse("Authentication should fail when no auth domain accepts credentials", authenticated);
-        assertTrue("Final failure should queue an unauthorized response", request.getQueuedResponse().isPresent());
-        assertEquals("Final failure should return unauthorized response", 401, request.getQueuedResponse().get().getStatus());
+        assertTrue("Authentication should fail when no auth domain accepts credentials", response.isPresent());
+
+        assertEquals("Final failure should return unauthorized response", 401, response.orElseThrow().getStatus());
         verify(auditLog).logFailedLogin(eq("testuser"), eq(false), isNull(), same(request));
     }
 
@@ -212,11 +212,11 @@ public class BackendRegistryTest {
         AuthDomain basicAuthDomain = basicAuthDomain(rejectingBackend(), true, 1);
         configureAuthDomains(basicAuthDomain);
 
-        TestSecurityRequestChannel request = new TestSecurityRequestChannel(Collections.emptyMap());
-        boolean authenticated = backendRegistry.authenticate(request);
+        TestSecurityRequest request = new TestSecurityRequest(Collections.emptyMap());
+        var response = backendRegistry.authenticate(request);
 
-        assertFalse("Authentication should fail when no credentials are presented", authenticated);
-        assertEquals("Challenge should return unauthorized response", 401, request.getQueuedResponse().get().getStatus());
+        assertTrue("Authentication should fail when no credentials are presented", response.isPresent());
+        assertEquals("Challenge should return unauthorized response", 401, response.orElseThrow().getStatus());
         assertFalse(
             "Challenging a request that presented no credentials must not block the client address",
             ipRateLimiter.isBlocked(CLIENT_ADDRESS)
@@ -228,11 +228,11 @@ public class BackendRegistryTest {
         AuthDomain samlAuthDomain = samlAuthDomain(1);
         configureAuthDomains(samlAuthDomain);
 
-        TestSecurityRequestChannel request = new TestSecurityRequestChannel(Collections.emptyMap());
-        boolean authenticated = backendRegistry.authenticate(request);
+        TestSecurityRequest request = new TestSecurityRequest(Collections.emptyMap());
+        var response = backendRegistry.authenticate(request);
 
-        assertFalse("Authentication should fail while SAML redirects", authenticated);
-        assertEquals("SAML challenge should return redirect response", 302, request.getQueuedResponse().get().getStatus());
+        assertTrue("Authentication should fail while SAML redirects", response.isPresent());
+        assertEquals("SAML challenge should return redirect response", 302, response.orElseThrow().getStatus());
         assertFalse("A SAML redirect must not block the client address", ipRateLimiter.isBlocked(CLIENT_ADDRESS));
     }
 
@@ -245,17 +245,17 @@ public class BackendRegistryTest {
         AuthDomain basicAuthDomain = basicAuthDomain(acceptingBackend("testuser"), true, 1);
         configureAuthDomains(basicAuthDomain);
 
-        backendRegistry.authenticate(new TestSecurityRequestChannel(Collections.emptyMap()));
+        backendRegistry.authenticate(new TestSecurityRequest(Collections.emptyMap()));
 
         // Each real request carries its own thread context; the remote-address transient can only
         // be written once per context.
         when(threadPool.getThreadContext()).thenReturn(new ThreadContext(Settings.EMPTY));
 
-        TestSecurityRequestChannel withCredentials = requestWithBasicAuth("testuser", "correct-password");
-        boolean authenticated = backendRegistry.authenticate(withCredentials);
+        TestSecurityRequest withCredentials = requestWithBasicAuth("testuser", "correct-password");
+        var response = backendRegistry.authenticate(withCredentials);
 
-        assertTrue("Valid credentials must still authenticate after an unauthenticated challenge", authenticated);
-        assertFalse("No challenge response should be queued", withCredentials.getQueuedResponse().isPresent());
+        assertTrue("Valid credentials must still authenticate after an unauthenticated challenge", response.isEmpty());
+
     }
 
     @Test
@@ -266,10 +266,10 @@ public class BackendRegistryTest {
         AuthDomain samlAuthDomain = samlAuthDomain(2);
         configureAuthDomains(basicAuthDomain, samlAuthDomain);
 
-        TestSecurityRequestChannel request = requestWithBasicAuth("testuser", "wrong-password");
-        boolean authenticated = backendRegistry.authenticate(request);
+        TestSecurityRequest request = requestWithBasicAuth("testuser", "wrong-password");
+        var response = backendRegistry.authenticate(request);
 
-        assertFalse("Authentication should fail when Basic Auth backend rejects credentials", authenticated);
+        assertTrue("Authentication should fail when Basic Auth backend rejects credentials", response.isPresent());
         assertTrue("Rejected credentials must still block the client address", ipRateLimiter.isBlocked(CLIENT_ADDRESS));
     }
 
@@ -279,11 +279,11 @@ public class BackendRegistryTest {
         AuthDomain basicAuthDomain = basicAuthDomain(rejectingBackend(), false, 1);
         configureAuthDomains(basicAuthDomain);
 
-        TestSecurityRequestChannel request = new TestSecurityRequestChannel(Collections.emptyMap());
-        boolean authenticated = backendRegistry.authenticate(request);
+        TestSecurityRequest request = new TestSecurityRequest(Collections.emptyMap());
+        var response = backendRegistry.authenticate(request);
 
-        assertFalse("Authentication should fail when no credentials are presented", authenticated);
-        assertEquals("Final failure should return unauthorized response", 401, request.getQueuedResponse().get().getStatus());
+        assertTrue("Authentication should fail when no credentials are presented", response.isPresent());
+        assertEquals("Final failure should return unauthorized response", 401, response.orElseThrow().getStatus());
         assertFalse("A request that presented no credentials must not block the client address", ipRateLimiter.isBlocked(CLIENT_ADDRESS));
     }
 
@@ -292,10 +292,10 @@ public class BackendRegistryTest {
         AuthDomain basicAuthDomain = basicAuthDomain(rejectingBackend(), false, 1);
         configureAuthDomains(basicAuthDomain);
 
-        TestSecurityRequestChannel request = requestWithBasicAuth("testuser", "wrong-password");
-        boolean authenticated = backendRegistry.authenticate(request);
+        TestSecurityRequest request = requestWithBasicAuth("testuser", "wrong-password");
+        var response = backendRegistry.authenticate(request);
 
-        assertFalse("Authentication should fail when Basic Auth backend rejects credentials", authenticated);
+        assertTrue("Authentication should fail when Basic Auth backend rejects credentials", response.isPresent());
         assertTrue("Rejected credentials must still block the client address", ipRateLimiter.isBlocked(CLIENT_ADDRESS));
     }
 
@@ -305,10 +305,10 @@ public class BackendRegistryTest {
         AuthDomain tokenAuthDomain = tokenAuthDomain(1);
         configureAuthDomains(tokenAuthDomain);
 
-        TestSecurityRequestChannel request = new TestSecurityRequestChannel(Map.of("Authorization", "Bearer invalid-token"));
-        boolean authenticated = backendRegistry.authenticate(request);
+        TestSecurityRequest request = new TestSecurityRequest(Map.of("Authorization", "Bearer invalid-token"));
+        var response = backendRegistry.authenticate(request);
 
-        assertFalse("Authentication should fail for an invalid token", authenticated);
+        assertTrue("Authentication should fail for an invalid token", response.isPresent());
         assertTrue("A rejected token must still block the client address", ipRateLimiter.isBlocked(CLIENT_ADDRESS));
     }
 
@@ -317,11 +317,11 @@ public class BackendRegistryTest {
         AuthenticationBackend backend = rejectingBackend();
         configureAuthDomains(rejectedSubjectAuthDomain(backend, true, 1));
 
-        TestSecurityRequestChannel request = requestWithBearerToken();
-        boolean authenticated = backendRegistry.authenticate(request);
+        TestSecurityRequest request = requestWithBearerToken();
+        var response = backendRegistry.authenticate(request);
 
-        assertFalse("A rejected subject must not authenticate", authenticated);
-        assertEquals("Challenge should return unauthorized response", 401, request.getQueuedResponse().get().getStatus());
+        assertTrue("A rejected subject must not authenticate", response.isPresent());
+        assertEquals("Challenge should return unauthorized response", 401, response.orElseThrow().getStatus());
         verify(auditLog).logFailedLogin(eq("<NONE>"), eq(false), isNull(), same(request), eq(REJECTED_SUBJECT), eq(REJECTED_REASON));
         verify(auditLog, never()).logFailedLogin(any(), anyBoolean(), any(), any());
         verify(backend, never()).authenticate(any());
@@ -332,11 +332,11 @@ public class BackendRegistryTest {
     public void testRejectedCredentialWithoutChallengingDomainLogsAttemptedUser() throws Exception {
         configureAuthDomains(rejectedSubjectAuthDomain(rejectingBackend(), false, 1));
 
-        TestSecurityRequestChannel request = requestWithBearerToken();
-        boolean authenticated = backendRegistry.authenticate(request);
+        TestSecurityRequest request = requestWithBearerToken();
+        var response = backendRegistry.authenticate(request);
 
-        assertFalse("A rejected subject must not authenticate", authenticated);
-        assertEquals("Rejection should return unauthorized response", 401, request.getQueuedResponse().get().getStatus());
+        assertTrue("A rejected subject must not authenticate", response.isPresent());
+        assertEquals("Rejection should return unauthorized response", 401, response.orElseThrow().getStatus());
         verify(auditLog).logFailedLogin(eq("<NONE>"), eq(false), isNull(), same(request), eq(REJECTED_SUBJECT), eq(REJECTED_REASON));
         verify(auditLog, never()).logFailedLogin(any(), anyBoolean(), any(), any());
         assertTrue("A rejected credential must still block the client address", ipRateLimiter.isBlocked(CLIENT_ADDRESS));
@@ -346,11 +346,11 @@ public class BackendRegistryTest {
     public void testRejectedCredentialFailsBeforeLaterSamlDomain() throws Exception {
         configureAuthDomains(rejectedSubjectAuthDomain(rejectingBackend(), false, 1), samlAuthDomain(2));
 
-        TestSecurityRequestChannel request = requestWithBearerToken();
-        boolean authenticated = backendRegistry.authenticate(request);
+        TestSecurityRequest request = requestWithBearerToken();
+        var response = backendRegistry.authenticate(request);
 
-        assertFalse("A rejected subject must not authenticate", authenticated);
-        assertEquals("The later SAML domain must not be tried", 401, request.getQueuedResponse().get().getStatus());
+        assertTrue("A rejected subject must not authenticate", response.isPresent());
+        assertEquals("The later SAML domain must not be tried", 401, response.orElseThrow().getStatus());
         verify(auditLog).logFailedLogin(eq("<NONE>"), eq(false), isNull(), same(request), eq(REJECTED_SUBJECT), eq(REJECTED_REASON));
     }
 
@@ -358,10 +358,10 @@ public class BackendRegistryTest {
     public void testRejectedCredentialDoesNotReplaceCredentialsFromEarlierDomain() throws Exception {
         configureAuthDomains(basicAuthDomain(rejectingBackend(), false, 1), rejectedSubjectAuthDomain(rejectingBackend(), false, 2));
 
-        TestSecurityRequestChannel request = requestWithBasicAuth("testuser", "wrong-password");
-        boolean authenticated = backendRegistry.authenticate(request);
+        TestSecurityRequest request = requestWithBasicAuth("testuser", "wrong-password");
+        var response = backendRegistry.authenticate(request);
 
-        assertFalse("Authentication should fail when every domain rejects", authenticated);
+        assertTrue("Authentication should fail when every domain rejects", response.isPresent());
         verify(auditLog).logFailedLogin(eq("testuser"), eq(false), isNull(), same(request), eq(REJECTED_SUBJECT), eq(REJECTED_REASON));
     }
 
@@ -370,10 +370,10 @@ public class BackendRegistryTest {
         AuthenticationBackend laterBackend = acceptingBackend("testuser");
         configureAuthDomains(rejectedSubjectAuthDomain(rejectingBackend(), false, 1), basicAuthDomain(laterBackend, false, 2));
 
-        TestSecurityRequestChannel request = requestWithBasicAuth("testuser", "correct-password");
-        boolean authenticated = backendRegistry.authenticate(request);
+        TestSecurityRequest request = requestWithBasicAuth("testuser", "correct-password");
+        var response = backendRegistry.authenticate(request);
 
-        assertFalse("An explicit rejection fails the request", authenticated);
+        assertTrue("An explicit rejection fails the request", response.isPresent());
         verify(laterBackend, never()).authenticate(any());
         verify(auditLog).logFailedLogin(eq("<NONE>"), eq(false), isNull(), same(request), eq(REJECTED_SUBJECT), eq(REJECTED_REASON));
     }
@@ -383,10 +383,10 @@ public class BackendRegistryTest {
         // A proxy user header is set by the trusted proxy, so counting it would block the proxy's address for every client
         configureAuthDomains(rejectedSubjectAuthDomain(rejectingBackend(), false, 1));
 
-        TestSecurityRequestChannel request = new TestSecurityRequestChannel(Map.of("x-proxy-user", REJECTED_SUBJECT));
-        boolean authenticated = backendRegistry.authenticate(request);
+        TestSecurityRequest request = new TestSecurityRequest(Map.of("x-proxy-user", REJECTED_SUBJECT));
+        var response = backendRegistry.authenticate(request);
 
-        assertFalse("A rejected subject must not authenticate", authenticated);
+        assertTrue("A rejected subject must not authenticate", response.isPresent());
         verify(auditLog).logFailedLogin(eq("<NONE>"), eq(false), isNull(), same(request), eq(REJECTED_SUBJECT), eq(REJECTED_REASON));
         assertFalse(
             "A rejected credential without an Authorization header must not block the address",
@@ -399,11 +399,11 @@ public class BackendRegistryTest {
         // A credential was presented and explicitly rejected, so the request fails even with anonymous auth enabled
         configureAuthDomains(true, rejectedSubjectAuthDomain(rejectingBackend(), true, 1));
 
-        TestSecurityRequestChannel request = new TestSecurityRequestChannel(Map.of("x-proxy-user", REJECTED_SUBJECT));
-        boolean authenticated = backendRegistry.authenticate(request);
+        TestSecurityRequest request = new TestSecurityRequest(Map.of("x-proxy-user", REJECTED_SUBJECT));
+        var response = backendRegistry.authenticate(request);
 
-        assertFalse("A rejected credential must not fall back to anonymous login", authenticated);
-        assertEquals("Rejection should return unauthorized response", 401, request.getQueuedResponse().get().getStatus());
+        assertTrue("A rejected credential must not fall back to anonymous login", response.isPresent());
+        assertEquals("Rejection should return unauthorized response", 401, response.orElseThrow().getStatus());
         verify(auditLog).logFailedLogin(eq("<NONE>"), eq(false), isNull(), same(request), eq(REJECTED_SUBJECT), eq(REJECTED_REASON));
     }
 
@@ -457,8 +457,8 @@ public class BackendRegistryTest {
         return new AuthDomain(backend, authenticator, challenge, order);
     }
 
-    private TestSecurityRequestChannel requestWithBearerToken() {
-        return new TestSecurityRequestChannel(Map.of("Authorization", "Bearer signed-token"));
+    private TestSecurityRequest requestWithBearerToken() {
+        return new TestSecurityRequest(Map.of("Authorization", "Bearer signed-token"));
     }
 
     private AuthenticationBackend acceptingBackend(String username) throws Exception {
@@ -475,19 +475,18 @@ public class BackendRegistryTest {
         return backend;
     }
 
-    private TestSecurityRequestChannel requestWithBasicAuth(String username, String password) {
+    private TestSecurityRequest requestWithBasicAuth(String username, String password) {
         String credentials = username + ":" + password;
         String encodedCredentials = Base64.getEncoder().encodeToString(credentials.getBytes(StandardCharsets.UTF_8));
-        return new TestSecurityRequestChannel(Map.of("Authorization", "Basic " + encodedCredentials));
+        return new TestSecurityRequest(Map.of("Authorization", "Basic " + encodedCredentials));
     }
 
-    private static class TestSecurityRequestChannel implements SecurityRequestChannel {
+    private static class TestSecurityRequest implements SecurityRequest {
 
         private final Map<String, List<String>> headers;
         private final InetSocketAddress remoteAddress = new InetSocketAddress("127.0.0.1", 9200);
-        private SecurityResponse queuedResponse;
 
-        TestSecurityRequestChannel(Map<String, String> headers) {
+        TestSecurityRequest(Map<String, String> headers) {
             this.headers = new HashMap<>();
             for (Map.Entry<String, String> header : headers.entrySet()) {
                 this.headers.put(header.getKey(), List.of(header.getValue()));
@@ -534,14 +533,5 @@ public class BackendRegistryTest {
             return Collections.emptySet();
         }
 
-        @Override
-        public void queueForSending(SecurityResponse response) {
-            queuedResponse = response;
-        }
-
-        @Override
-        public Optional<SecurityResponse> getQueuedResponse() {
-            return Optional.ofNullable(queuedResponse);
-        }
     }
 }

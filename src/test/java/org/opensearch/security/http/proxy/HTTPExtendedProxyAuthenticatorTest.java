@@ -48,7 +48,7 @@ import org.opensearch.http.HttpResponse;
 import org.opensearch.rest.RestRequest;
 import org.opensearch.rest.RestRequest.Method;
 import org.opensearch.security.auth.AuthenticationFailureReason;
-import org.opensearch.security.filter.SecurityRequestChannel;
+import org.opensearch.security.filter.SecurityRequest;
 import org.opensearch.security.filter.SecurityRequestFactory;
 import org.opensearch.security.support.ConfigConstants;
 import org.opensearch.security.user.AuthCredentials;
@@ -213,8 +213,8 @@ public class HTTPExtendedProxyAuthenticatorTest {
             return false;
         }
 
-        public SecurityRequestChannel asSecurityRequest() {
-            return SecurityRequestFactory.from(this, null);
+        public SecurityRequest asSecurityRequest() {
+            return SecurityRequestFactory.from(this);
         }
     }
 
