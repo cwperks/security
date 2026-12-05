@@ -14,7 +14,6 @@ package org.opensearch.security.dlic.rest.api;
 import java.io.IOException;
 import java.util.Collections;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 
 import com.google.common.collect.ImmutableList;
@@ -23,7 +22,6 @@ import com.google.common.collect.ImmutableSet;
 
 import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.inject.Inject;
-import org.opensearch.common.settings.Settings;
 import org.opensearch.core.rest.RestStatus;
 import org.opensearch.rest.RestRequest;
 import org.opensearch.rest.RestRequest.Method;
@@ -31,6 +29,7 @@ import org.opensearch.security.dlic.rest.validation.EndpointValidator;
 import org.opensearch.security.dlic.rest.validation.RequestContentValidator;
 import org.opensearch.security.dlic.rest.validation.RequestContentValidator.DataType;
 import org.opensearch.security.dlic.rest.validation.RequestContentValidator.FieldConfiguration;
+import org.opensearch.security.dlic.rest.validation.RequestContentValidator.RequestSchema;
 import org.opensearch.security.dlic.rest.validation.ValidationResult;
 import org.opensearch.security.securityconf.impl.CType;
 import org.opensearch.security.securityconf.impl.NodesDn;
@@ -177,28 +176,15 @@ public class NodesDnApiAction extends AbstractApiAction {
             }
 
             @Override
-            public RequestContentValidator createRequestContentValidator(Object... params) {
-                return RequestContentValidator.of(new RequestContentValidator.ValidationContext() {
-                    @Override
-                    public Object[] params() {
-                        return params;
-                    }
-
-                    @Override
-                    public Settings settings() {
-                        return securityApiDependencies.settings();
-                    }
-
-                    @Override
-                    public Set<String> mandatoryKeys() {
-                        return ImmutableSet.of("nodes_dn");
-                    }
-
-                    @Override
-                    public Map<String, FieldConfiguration> allowedKeys() {
-                        return ImmutableMap.of("nodes_dn", FieldConfiguration.of(DataType.ARRAY));
-                    }
-                });
+            public RequestContentValidator createRequestContentValidator(String entityName) {
+                return RequestContentValidator.of(
+                    securityApiDependencies.settings(),
+                    new RequestSchema(
+                        ImmutableMap.of("nodes_dn", FieldConfiguration.of(DataType.ARRAY)),
+                        ImmutableSet.of("nodes_dn"),
+                        Set.of()
+                    )
+                );
             }
         };
     }

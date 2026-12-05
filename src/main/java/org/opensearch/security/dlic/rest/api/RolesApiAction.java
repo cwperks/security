@@ -13,7 +13,6 @@ package org.opensearch.security.dlic.rest.api;
 
 import java.io.IOException;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.stream.StreamSupport;
 
@@ -32,6 +31,7 @@ import org.opensearch.security.dlic.rest.validation.EndpointValidator;
 import org.opensearch.security.dlic.rest.validation.RequestContentValidator;
 import org.opensearch.security.dlic.rest.validation.RequestContentValidator.DataType;
 import org.opensearch.security.dlic.rest.validation.RequestContentValidator.FieldConfiguration;
+import org.opensearch.security.dlic.rest.validation.RequestContentValidator.RequestSchema;
 import org.opensearch.security.dlic.rest.validation.RolePermissionValidator;
 import org.opensearch.security.dlic.rest.validation.ValidationResult;
 import org.opensearch.security.privileges.UserAttributes;
@@ -80,19 +80,21 @@ public class RolesApiAction extends AbstractApiAction {
 
         private static final Salt SALT = new Salt(new byte[] { 1, 2, 3, 4, 5, 1, 2, 3, 4, 5, 1, 2, 3, 4, 5, 6 });
 
-        protected RoleRequestContentValidator(ValidationContext validationContext) {
-            super(validationContext);
+        protected RoleRequestContentValidator(Settings settings, RequestSchema schema) {
+            super(settings, schema);
         }
 
         @Override
-        public ValidationResult<JsonNode> validate(RestRequest request, JsonNode jsonContent) throws IOException {
-            return super.validate(request, jsonContent).map(this::validateMaskedFields).map(content -> validateDls(request, content));
-        }
-
-        @Override
-        public ValidationResult<JsonNode> validate(RestRequest request, JsonNode patchedContent, JsonNode originalContent)
+        public ValidationResult<JsonNode> validateContent(RestRequest request, JsonNode jsonContent, JsonNode originalContent)
             throws IOException {
-            return super.validate(request, patchedContent, originalContent).map(this::validateMaskedFields)
+            return super.validateContent(request, jsonContent, originalContent).map(this::validateMaskedFields)
+                .map(content -> validateDls(request, content));
+        }
+
+        @Override
+        public ValidationResult<JsonNode> validatePatch(RestRequest request, JsonNode patchedContent, JsonNode originalContent)
+            throws IOException {
+            return super.validatePatch(request, patchedContent, originalContent).map(this::validateMaskedFields)
                 .map(content -> validateDls(request, content));
         }
 
@@ -213,35 +215,26 @@ public class RolesApiAction extends AbstractApiAction {
             }
 
             @Override
-            public RequestContentValidator createRequestContentValidator(Object... params) {
-                return new RoleRequestContentValidator(new RequestContentValidator.ValidationContext() {
-                    @Override
-                    public Object[] params() {
-                        return params;
-                    }
-
-                    @Override
-                    public Settings settings() {
-                        return securityApiDependencies.settings();
-                    }
-
-                    @Override
-                    public Map<String, FieldConfiguration> allowedKeys() {
-                        final ImmutableMap.Builder<String, FieldConfiguration> allowedKeys = ImmutableMap.builder();
-                        if (isCurrentUserAdmin()) {
-                            allowedKeys.put("hidden", FieldConfiguration.of(DataType.BOOLEAN));
-                            allowedKeys.put("reserved", FieldConfiguration.of(DataType.BOOLEAN));
-                        }
-                        return allowedKeys.put("cluster_permissions", FieldConfiguration.of(DataType.ARRAY))
+            public RequestContentValidator createRequestContentValidator(String entityName) {
+                final ImmutableMap.Builder<String, FieldConfiguration> allowedKeys = ImmutableMap.builder();
+                if (isCurrentUserAdmin()) {
+                    allowedKeys.put("hidden", FieldConfiguration.of(DataType.BOOLEAN));
+                    allowedKeys.put("reserved", FieldConfiguration.of(DataType.BOOLEAN));
+                }
+                return new RoleRequestContentValidator(
+                    securityApiDependencies.settings(),
+                    new RequestSchema(
+                        allowedKeys.put("cluster_permissions", FieldConfiguration.of(DataType.ARRAY))
                             .put("tenant_permissions", FieldConfiguration.of(DataType.ARRAY))
                             .put("index_permissions", FieldConfiguration.of(DataType.ARRAY))
                             .put("description", FieldConfiguration.of(DataType.STRING))
-                            .build();
-                    }
-                }) {
+                            .build()
+                    )
+                ) {
                     @Override
-                    public ValidationResult<JsonNode> validate(RestRequest request, JsonNode content) throws IOException {
-                        return super.validate(request, content).map(this::validatePermissions);
+                    public ValidationResult<JsonNode> validateContent(RestRequest request, JsonNode content, JsonNode original)
+                        throws IOException {
+                        return super.validateContent(request, content, original).map(this::validatePermissions);
                     }
 
                     private ValidationResult<JsonNode> validatePermissions(JsonNode content) {
@@ -254,9 +247,9 @@ public class RolesApiAction extends AbstractApiAction {
                     }
 
                     @Override
-                    public ValidationResult<JsonNode> validate(RestRequest request, JsonNode content, JsonNode original)
+                    public ValidationResult<JsonNode> validatePatch(RestRequest request, JsonNode content, JsonNode original)
                         throws IOException {
-                        return super.validate(request, content, original).map(this::validatePermissions);
+                        return super.validatePatch(request, content, original).map(this::validatePermissions);
                     }
                 };
             }

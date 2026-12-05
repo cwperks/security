@@ -66,7 +66,7 @@ public class EndpointValidatorTest {
             }
 
             @Override
-            public RequestContentValidator createRequestContentValidator(Object... params) {
+            public RequestContentValidator createRequestContentValidator(String entityName) {
                 return RequestContentValidator.NOOP_VALIDATOR;
             }
         };

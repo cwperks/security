@@ -12,7 +12,6 @@
 package org.opensearch.security.dlic.rest.api;
 
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 
 import com.google.common.collect.ImmutableList;
@@ -21,7 +20,6 @@ import com.google.common.collect.ImmutableSet;
 import org.apache.commons.lang3.tuple.Triple;
 
 import org.opensearch.cluster.service.ClusterService;
-import org.opensearch.common.settings.Settings;
 import org.opensearch.core.common.Strings;
 import org.opensearch.core.common.transport.TransportAddress;
 import org.opensearch.core.rest.RestStatus;
@@ -31,6 +29,7 @@ import org.opensearch.security.dlic.rest.validation.EndpointValidator;
 import org.opensearch.security.dlic.rest.validation.RequestContentValidator;
 import org.opensearch.security.dlic.rest.validation.RequestContentValidator.DataType;
 import org.opensearch.security.dlic.rest.validation.RequestContentValidator.FieldConfiguration;
+import org.opensearch.security.dlic.rest.validation.RequestContentValidator.RequestSchema;
 import org.opensearch.security.dlic.rest.validation.ValidationResult;
 import org.opensearch.security.hasher.PasswordHasher;
 import org.opensearch.security.privileges.PrivilegesEvaluationContext;
@@ -203,36 +202,24 @@ public class AccountApiAction extends AbstractApiAction {
             }
 
             @Override
-            public RequestContentValidator createRequestContentValidator(Object... params) {
+            public RequestContentValidator createRequestContentValidator(String entityName) {
                 final User user = threadPool.getThreadContext().getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER);
-                return RequestContentValidator.of(new RequestContentValidator.ValidationContext() {
-                    @Override
-                    public Object[] params() {
-                        return new Object[] { user.getName() };
-                    }
-
-                    @Override
-                    public Settings settings() {
-                        return securityApiDependencies.settings();
-                    }
-
-                    @Override
-                    public Set<String> mandatoryKeys() {
-                        return ImmutableSet.of("current_password");
-                    }
-
-                    @Override
-                    public Map<String, RequestContentValidator.FieldConfiguration> allowedKeys() {
-                        return ImmutableMap.of(
+                return RequestContentValidator.of(
+                    securityApiDependencies.settings(),
+                    new RequestSchema(
+                        ImmutableMap.of(
                             "hash",
                             FieldConfiguration.of(DataType.STRING),
                             "password",
                             FieldConfiguration.of(DataType.STRING),
                             "current_password",
                             FieldConfiguration.of(DataType.STRING)
-                        );
-                    }
-                });
+                        ),
+                        ImmutableSet.of("current_password"),
+                        Set.of()
+                    ),
+                    user.getName()
+                );
             }
         };
     }

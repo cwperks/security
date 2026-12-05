@@ -31,7 +31,6 @@ import org.opensearch.action.search.SearchRequest;
 import org.opensearch.action.search.SearchResponse;
 import org.opensearch.action.search.SearchScrollRequest;
 import org.opensearch.cluster.service.ClusterService;
-import org.opensearch.common.settings.Settings;
 import org.opensearch.common.unit.TimeValue;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.core.action.ActionListener;
@@ -52,6 +51,7 @@ import org.opensearch.security.dlic.rest.api.SecurityApiDependencies;
 import org.opensearch.security.dlic.rest.support.Utils;
 import org.opensearch.security.dlic.rest.validation.EndpointValidator;
 import org.opensearch.security.dlic.rest.validation.RequestContentValidator;
+import org.opensearch.security.dlic.rest.validation.RequestContentValidator.RequestSchema;
 import org.opensearch.security.dlic.rest.validation.ValidationResult;
 import org.opensearch.security.resources.ResourcePluginInfo;
 import org.opensearch.security.resources.ResourceSharingIndexHandler;
@@ -518,39 +518,24 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
             }
 
             @Override
-            public RequestContentValidator createRequestContentValidator(Object... params) {
-                return RequestContentValidator.of(new RequestContentValidator.ValidationContext() {
-                    @Override
-                    public Object[] params() {
-                        return new Object[0];
+            public RequestContentValidator createRequestContentValidator(String entityName) {
+                Set<String> allowedIndices = resourcePluginInfo.getResourceIndicesForProtectedTypes();
+                RequestContentValidator.FieldValidator sourceIndexValidator = (fieldName, value) -> {
+                    if (value instanceof String strValue) {
+                        RequestContentValidator.validateFieldValueInSet(
+                            fieldName,
+                            strValue,
+                            RequestContentValidator.MAX_STRING_LENGTH,
+                            allowedIndices,
+                            "indices"
+                        );
                     }
+                };
 
-                    @Override
-                    public Settings settings() {
-                        return securityApiDependencies.settings();
-                    }
-
-                    @Override
-                    public Set<String> mandatoryKeys() {
-                        return ImmutableSet.of("source_index", "username_path", "backend_roles_path", "default_owner");
-                    }
-
-                    @Override
-                    public Map<String, RequestContentValidator.FieldConfiguration> allowedKeys() {
-                        Set<String> allowedIndices = resourcePluginInfo.getResourceIndicesForProtectedTypes();
-                        RequestContentValidator.FieldValidator sourceIndexValidator = (fieldName, value) -> {
-                            if (value instanceof String strValue) {
-                                RequestContentValidator.validateFieldValueInSet(
-                                    fieldName,
-                                    strValue,
-                                    RequestContentValidator.MAX_STRING_LENGTH,
-                                    allowedIndices,
-                                    "indices"
-                                );
-                            }
-                        };
-
-                        return ImmutableMap.<String, RequestContentValidator.FieldConfiguration>builder()
+                return RequestContentValidator.of(
+                    securityApiDependencies.settings(),
+                    new RequestSchema(
+                        ImmutableMap.<String, RequestContentValidator.FieldConfiguration>builder()
                             .put(
                                 "source_index",
                                 RequestContentValidator.FieldConfiguration.of(
@@ -594,9 +579,11 @@ public class MigrateResourceSharingInfoApiAction extends AbstractApiAction {
                                     }
                                 )
                             )
-                            .build();
-                    }
-                });
+                            .build(),
+                        ImmutableSet.of("source_index", "username_path", "backend_roles_path", "default_owner"),
+                        Set.of()
+                    )
+                );
             }
         };
     }

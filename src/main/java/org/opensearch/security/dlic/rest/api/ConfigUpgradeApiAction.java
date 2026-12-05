@@ -46,6 +46,7 @@ import org.opensearch.security.dlic.rest.validation.EndpointValidator;
 import org.opensearch.security.dlic.rest.validation.RequestContentValidator;
 import org.opensearch.security.dlic.rest.validation.RequestContentValidator.DataType;
 import org.opensearch.security.dlic.rest.validation.RequestContentValidator.FieldConfiguration;
+import org.opensearch.security.dlic.rest.validation.RequestContentValidator.RequestSchema;
 import org.opensearch.security.dlic.rest.validation.ValidationResult;
 import org.opensearch.security.securityconf.impl.CType;
 import org.opensearch.security.securityconf.impl.SecurityDynamicConfiguration;
@@ -387,28 +388,18 @@ public class ConfigUpgradeApiAction extends AbstractApiAction {
             }
 
             @Override
-            public RequestContentValidator createRequestContentValidator(final Object... params) {
-                return new ConfigUpgradeContentValidator(new RequestContentValidator.ValidationContext() {
-                    @Override
-                    public Object[] params() {
-                        return params;
-                    }
-
-                    @Override
-                    public Settings settings() {
-                        return securityApiDependencies.settings();
-                    }
-
-                    @Override
-                    public Map<String, FieldConfiguration> allowedKeys() {
-                        return Map.of(
+            public RequestContentValidator createRequestContentValidator(final String entityName) {
+                return new ConfigUpgradeContentValidator(
+                    securityApiDependencies.settings(),
+                    new RequestSchema(
+                        Map.of(
                             REQUEST_PARAM_CONFIGS_KEY,
                             FieldConfiguration.of(DataType.ARRAY),
                             REQUEST_PARAM_ENTITIES_KEY,
                             FieldConfiguration.of(DataType.ARRAY)
-                        );
-                    }
-                });
+                        )
+                    )
+                );
             }
         };
     }
@@ -416,12 +407,13 @@ public class ConfigUpgradeApiAction extends AbstractApiAction {
     /** More permissions validation that default ContentValidator  */
     static class ConfigUpgradeContentValidator extends RequestContentValidator {
 
-        protected ConfigUpgradeContentValidator(final ValidationContext validationContext) {
-            super(validationContext);
+        protected ConfigUpgradeContentValidator(final Settings settings, final RequestSchema schema) {
+            super(settings, schema);
         }
 
         @Override
-        public ValidationResult<JsonNode> validate(final RestRequest request, final JsonNode jsonContent) throws IOException {
+        public ValidationResult<JsonNode> validateContent(final RestRequest request, final JsonNode jsonContent, JsonNode originalContent)
+            throws IOException {
             return validateContentSize(jsonContent);
         }
     }
