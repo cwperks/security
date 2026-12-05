@@ -12,20 +12,19 @@
 package org.opensearch.security.dlic.rest.api;
 
 import java.util.List;
-import java.util.Map;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 
 import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.inject.Inject;
-import org.opensearch.common.settings.Settings;
 import org.opensearch.rest.RestRequest;
 import org.opensearch.rest.RestRequest.Method;
 import org.opensearch.security.dlic.rest.validation.EndpointValidator;
 import org.opensearch.security.dlic.rest.validation.RequestContentValidator;
 import org.opensearch.security.dlic.rest.validation.RequestContentValidator.DataType;
 import org.opensearch.security.dlic.rest.validation.RequestContentValidator.FieldConfiguration;
+import org.opensearch.security.dlic.rest.validation.RequestContentValidator.RequestSchema;
 import org.opensearch.security.securityconf.impl.CType;
 import org.opensearch.security.support.ConfigConstants;
 import org.opensearch.threadpool.ThreadPool;
@@ -130,23 +129,11 @@ public class SecurityConfigApiAction extends AbstractApiAction {
             }
 
             @Override
-            public RequestContentValidator createRequestContentValidator(Object... params) {
-                return RequestContentValidator.of(new RequestContentValidator.ValidationContext() {
-                    @Override
-                    public Object[] params() {
-                        return params;
-                    }
-
-                    @Override
-                    public Settings settings() {
-                        return securityApiDependencies.settings();
-                    }
-
-                    @Override
-                    public Map<String, RequestContentValidator.FieldConfiguration> allowedKeys() {
-                        return ImmutableMap.of("dynamic", FieldConfiguration.of(DataType.OBJECT));
-                    }
-                });
+            public RequestContentValidator createRequestContentValidator(String entityName) {
+                return RequestContentValidator.of(
+                    securityApiDependencies.settings(),
+                    new RequestSchema(ImmutableMap.of("dynamic", FieldConfiguration.of(DataType.OBJECT)))
+                );
             }
         };
     }

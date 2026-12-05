@@ -34,6 +34,7 @@ import org.opensearch.security.dlic.rest.validation.EndpointValidator;
 import org.opensearch.security.dlic.rest.validation.RequestContentValidator;
 import org.opensearch.security.dlic.rest.validation.RequestContentValidator.DataType;
 import org.opensearch.security.dlic.rest.validation.RequestContentValidator.FieldConfiguration;
+import org.opensearch.security.dlic.rest.validation.RequestContentValidator.RequestSchema;
 import org.opensearch.security.dlic.rest.validation.ValidationResult;
 import org.opensearch.security.securityconf.impl.CType;
 import org.opensearch.threadpool.ThreadPool;
@@ -173,8 +174,8 @@ public class AuditApiAction extends AbstractApiAction {
         public static final Set<AuditCategory> DISABLED_CATEGORIES = Sets.union(DISABLED_REST_CATEGORIES, DISABLED_TRANSPORT_CATEGORIES)
             .immutableCopy();
 
-        protected AuditRequestContentValidator(ValidationContext validationContext) {
-            super(validationContext);
+        protected AuditRequestContentValidator(Settings settings, RequestSchema schema) {
+            super(settings, schema);
         }
 
         @Override
@@ -183,8 +184,9 @@ public class AuditApiAction extends AbstractApiAction {
         }
 
         @Override
-        public ValidationResult<JsonNode> validate(RestRequest request, JsonNode jsonContent) throws IOException {
-            return super.validate(request, jsonContent).map(this::validateAuditPayload);
+        public ValidationResult<JsonNode> validateContent(RestRequest request, JsonNode jsonContent, JsonNode originalContent)
+            throws IOException {
+            return super.validateContent(request, jsonContent, originalContent).map(this::validateAuditPayload);
         }
 
         private ValidationResult<JsonNode> validateAuditPayload(final JsonNode jsonContent) {
@@ -326,30 +328,20 @@ public class AuditApiAction extends AbstractApiAction {
             }
 
             @Override
-            public RequestContentValidator createRequestContentValidator(Object... params) {
-                return new AuditRequestContentValidator(new RequestContentValidator.ValidationContext() {
-                    @Override
-                    public Object[] params() {
-                        return params;
-                    }
-
-                    @Override
-                    public Settings settings() {
-                        return securityApiDependencies.settings();
-                    }
-
-                    @Override
-                    public Map<String, RequestContentValidator.FieldConfiguration> allowedKeys() {
-                        return ImmutableMap.of(
+            public RequestContentValidator createRequestContentValidator(String entityName) {
+                return new AuditRequestContentValidator(
+                    securityApiDependencies.settings(),
+                    new RequestSchema(
+                        ImmutableMap.of(
                             "enabled",
                             FieldConfiguration.of(DataType.BOOLEAN),
                             "audit",
                             FieldConfiguration.of(DataType.OBJECT),
                             "compliance",
                             FieldConfiguration.of(DataType.OBJECT)
-                        );
-                    }
-                });
+                        )
+                    )
+                );
             }
         };
     }

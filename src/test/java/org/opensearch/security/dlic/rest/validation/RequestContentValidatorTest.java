@@ -36,6 +36,7 @@ import org.opensearch.rest.RestRequest;
 import org.opensearch.security.DefaultObjectMapper;
 import org.opensearch.security.dlic.rest.validation.RequestContentValidator.DataType;
 import org.opensearch.security.dlic.rest.validation.RequestContentValidator.FieldConfiguration;
+import org.opensearch.security.dlic.rest.validation.RequestContentValidator.RequestSchema;
 import org.opensearch.security.support.ConfigConstants;
 
 import org.mockito.Mock;
@@ -77,22 +78,7 @@ public class RequestContentValidatorTest {
 
     @Test
     public void testParseRequestContent() throws Exception {
-        final RequestContentValidator validator = RequestContentValidator.of(new RequestContentValidator.ValidationContext() {
-            @Override
-            public Object[] params() {
-                return new Object[0];
-            }
-
-            @Override
-            public Settings settings() {
-                return Settings.EMPTY;
-            }
-
-            @Override
-            public Map<String, FieldConfiguration> allowedKeys() {
-                return Collections.emptyMap();
-            }
-        });
+        final RequestContentValidator validator = RequestContentValidator.of(Settings.EMPTY, new RequestSchema(Collections.emptyMap()));
         when(httpRequest.content()).thenReturn(new BytesArray("{`a`: `b`}"));
         final ValidationResult<JsonNode> validationResult = validator.validate(request);
         assertFalse(validationResult.isValid());
@@ -101,22 +87,7 @@ public class RequestContentValidatorTest {
 
     @Test
     public void testValidateContentSize() throws Exception {
-        final RequestContentValidator validator = RequestContentValidator.of(new RequestContentValidator.ValidationContext() {
-            @Override
-            public Object[] params() {
-                return new Object[0];
-            }
-
-            @Override
-            public Settings settings() {
-                return Settings.EMPTY;
-            }
-
-            @Override
-            public Map<String, FieldConfiguration> allowedKeys() {
-                return Collections.emptyMap();
-            }
-        });
+        final RequestContentValidator validator = RequestContentValidator.of(Settings.EMPTY, new RequestSchema(Collections.emptyMap()));
         when(httpRequest.content()).thenReturn(new BytesArray(""));
         ValidationResult<JsonNode> validationResult = validator.validate(request);
         assertFalse(validationResult.isValid());
@@ -130,20 +101,10 @@ public class RequestContentValidatorTest {
 
     @Test
     public void testValidateDataTypes() throws Exception {
-        final RequestContentValidator validator = RequestContentValidator.of(new RequestContentValidator.ValidationContext() {
-            @Override
-            public Object[] params() {
-                return new Object[0];
-            }
-
-            @Override
-            public Settings settings() {
-                return Settings.EMPTY;
-            }
-
-            @Override
-            public Map<String, FieldConfiguration> allowedKeys() {
-                return ImmutableMap.of(
+        final RequestContentValidator validator = RequestContentValidator.of(
+            Settings.EMPTY,
+            new RequestSchema(
+                ImmutableMap.of(
                     "a",
                     FieldConfiguration.of(DataType.STRING),
                     "b",
@@ -152,9 +113,9 @@ public class RequestContentValidatorTest {
                     FieldConfiguration.of(DataType.ARRAY),
                     "d",
                     FieldConfiguration.of(DataType.INTEGER)
-                );
-            }
-        });
+                )
+            )
+        );
 
         final JsonNode payload = DefaultObjectMapper.objectMapper()
             .createObjectNode()
@@ -177,26 +138,14 @@ public class RequestContentValidatorTest {
 
     @Test
     public void testValidateIntegerField() throws Exception {
-        final RequestContentValidator validator = RequestContentValidator.of(new RequestContentValidator.ValidationContext() {
-            @Override
-            public Object[] params() {
-                return new Object[0];
-            }
-
-            @Override
-            public Settings settings() {
-                return Settings.EMPTY;
-            }
-
-            @Override
-            public Map<String, FieldConfiguration> allowedKeys() {
-                return Map.of("integer", FieldConfiguration.of(DataType.INTEGER, (name, value) -> {
-                    if (((JsonNode) value).asInt() < 1) {
-                        throw new IllegalArgumentException("must be positive");
-                    }
-                }));
-            }
-        });
+        final RequestContentValidator validator = RequestContentValidator.of(
+            Settings.EMPTY,
+            new RequestSchema(Map.of("integer", FieldConfiguration.of(DataType.INTEGER, (name, value) -> {
+                if (((JsonNode) value).asInt() < 1) {
+                    throw new IllegalArgumentException("must be positive");
+                }
+            })))
+        );
 
         when(httpRequest.content()).thenReturn(new BytesArray("{\"integer\":0}"));
         final ValidationResult<JsonNode> validationResult = validator.validate(request);
@@ -209,27 +158,14 @@ public class RequestContentValidatorTest {
 
     @Test
     public void testValidateJsonKeys() throws Exception {
-        final RequestContentValidator validator = RequestContentValidator.of(new RequestContentValidator.ValidationContext() {
-            @Override
-            public Object[] params() {
-                return new Object[0];
-            }
-
-            @Override
-            public Settings settings() {
-                return Settings.EMPTY;
-            }
-
-            @Override
-            public Set<String> mandatoryKeys() {
-                return Set.of("a");
-            }
-
-            @Override
-            public Map<String, FieldConfiguration> allowedKeys() {
-                return Map.of("a", FieldConfiguration.of(DataType.STRING), "b", FieldConfiguration.of(DataType.STRING));
-            }
-        });
+        final RequestContentValidator validator = RequestContentValidator.of(
+            Settings.EMPTY,
+            new RequestSchema(
+                Map.of("a", FieldConfiguration.of(DataType.STRING), "b", FieldConfiguration.of(DataType.STRING)),
+                Set.of("a"),
+                Set.of()
+            )
+        );
 
         final JsonNode payload = DefaultObjectMapper.objectMapper().createObjectNode().put("c", "aaa").put("d", "aaa");
         when(httpRequest.content()).thenReturn(new BytesArray(payload.toString()));
@@ -243,27 +179,10 @@ public class RequestContentValidatorTest {
 
     @Test
     public void testNullValuesInArray() throws Exception {
-        final RequestContentValidator validator = RequestContentValidator.of(new RequestContentValidator.ValidationContext() {
-            @Override
-            public Object[] params() {
-                return new Object[0];
-            }
-
-            @Override
-            public Settings settings() {
-                return Settings.EMPTY;
-            }
-
-            @Override
-            public Set<String> mandatoryKeys() {
-                return ImmutableSet.of("a");
-            }
-
-            @Override
-            public Map<String, FieldConfiguration> allowedKeys() {
-                return ImmutableMap.of("a", FieldConfiguration.of(DataType.ARRAY));
-            }
-        });
+        final RequestContentValidator validator = RequestContentValidator.of(
+            Settings.EMPTY,
+            new RequestSchema(ImmutableMap.of("a", FieldConfiguration.of(DataType.ARRAY)), ImmutableSet.of("a"), Set.of())
+        );
         final ObjectNode payload = DefaultObjectMapper.objectMapper().createObjectNode().putObject("a");
         payload.putArray("a").add(NullNode.getInstance()).add("b").add("c");
         when(request.content()).thenReturn(new BytesArray(payload.toString()));
@@ -273,22 +192,10 @@ public class RequestContentValidatorTest {
 
     @Test
     public void testBlankValuesInArray() throws Exception {
-        final RequestContentValidator validator = RequestContentValidator.of(new RequestContentValidator.ValidationContext() {
-            @Override
-            public Object[] params() {
-                return new Object[0];
-            }
-
-            @Override
-            public Settings settings() {
-                return Settings.EMPTY;
-            }
-
-            @Override
-            public Map<String, FieldConfiguration> allowedKeys() {
-                return Map.of("a", FieldConfiguration.of(DataType.ARRAY));
-            }
-        });
+        final RequestContentValidator validator = RequestContentValidator.of(
+            Settings.EMPTY,
+            new RequestSchema(Map.of("a", FieldConfiguration.of(DataType.ARRAY)))
+        );
         final ObjectNode payload = DefaultObjectMapper.objectMapper().createObjectNode();
         payload.putArray("a").add("  ").add("b");
         when(request.content()).thenReturn(new BytesArray(payload.toString()));
@@ -298,27 +205,14 @@ public class RequestContentValidatorTest {
 
     @Test
     public void testMandatoryOrKeys() throws Exception {
-        final RequestContentValidator validator = RequestContentValidator.of(new RequestContentValidator.ValidationContext() {
-            @Override
-            public Object[] params() {
-                return new Object[0];
-            }
-
-            @Override
-            public Settings settings() {
-                return Settings.EMPTY;
-            }
-
-            @Override
-            public Set<String> mandatoryOrKeys() {
-                return Set.of("a", "b");
-            }
-
-            @Override
-            public Map<String, FieldConfiguration> allowedKeys() {
-                return Map.of("a", FieldConfiguration.of(DataType.STRING), "b", FieldConfiguration.of(DataType.STRING));
-            }
-        });
+        final RequestContentValidator validator = RequestContentValidator.of(
+            Settings.EMPTY,
+            new RequestSchema(
+                Map.of("a", FieldConfiguration.of(DataType.STRING), "b", FieldConfiguration.of(DataType.STRING)),
+                Set.of(),
+                Set.of("a", "b")
+            )
+        );
         final JsonNode payload = DefaultObjectMapper.objectMapper().createObjectNode().put("a", "value");
         when(httpRequest.content()).thenReturn(new BytesArray(payload.toString()));
         final ValidationResult<JsonNode> validationResult = validator.validate(request);
@@ -327,34 +221,21 @@ public class RequestContentValidatorTest {
 
     @Test
     public void testMandatoryOrKeysMissing() throws Exception {
-        final RequestContentValidator validator = RequestContentValidator.of(new RequestContentValidator.ValidationContext() {
-            @Override
-            public Object[] params() {
-                return new Object[0];
-            }
-
-            @Override
-            public Settings settings() {
-                return Settings.EMPTY;
-            }
-
-            @Override
-            public Set<String> mandatoryOrKeys() {
-                return Set.of("a", "b");
-            }
-
-            @Override
-            public Map<String, FieldConfiguration> allowedKeys() {
-                return Map.of(
+        final RequestContentValidator validator = RequestContentValidator.of(
+            Settings.EMPTY,
+            new RequestSchema(
+                Map.of(
                     "a",
                     FieldConfiguration.of(DataType.STRING),
                     "b",
                     FieldConfiguration.of(DataType.STRING),
                     "c",
                     FieldConfiguration.of(DataType.STRING)
-                );
-            }
-        });
+                ),
+                Set.of(),
+                Set.of("a", "b")
+            )
+        );
         final JsonNode payload = DefaultObjectMapper.objectMapper().createObjectNode().put("c", "value");
         when(httpRequest.content()).thenReturn(new BytesArray(payload.toString()));
         final ValidationResult<JsonNode> validationResult = validator.validate(request);
@@ -365,22 +246,10 @@ public class RequestContentValidatorTest {
 
     @Test
     public void testFieldConfigurationWithMaxLength() throws Exception {
-        final RequestContentValidator validator = RequestContentValidator.of(new RequestContentValidator.ValidationContext() {
-            @Override
-            public Object[] params() {
-                return new Object[0];
-            }
-
-            @Override
-            public Settings settings() {
-                return Settings.EMPTY;
-            }
-
-            @Override
-            public Map<String, FieldConfiguration> allowedKeys() {
-                return Map.of("a", FieldConfiguration.of(DataType.STRING, 5));
-            }
-        });
+        final RequestContentValidator validator = RequestContentValidator.of(
+            Settings.EMPTY,
+            new RequestSchema(Map.of("a", FieldConfiguration.of(DataType.STRING, 5)))
+        );
         final JsonNode payload = DefaultObjectMapper.objectMapper().createObjectNode().put("a", "toolong");
         when(httpRequest.content()).thenReturn(new BytesArray(payload.toString()));
         final ValidationResult<JsonNode> validationResult = validator.validate(request);
@@ -391,26 +260,14 @@ public class RequestContentValidatorTest {
 
     @Test
     public void testFieldConfigurationWithCustomValidator() throws Exception {
-        final RequestContentValidator validator = RequestContentValidator.of(new RequestContentValidator.ValidationContext() {
-            @Override
-            public Object[] params() {
-                return new Object[0];
-            }
-
-            @Override
-            public Settings settings() {
-                return Settings.EMPTY;
-            }
-
-            @Override
-            public Map<String, FieldConfiguration> allowedKeys() {
-                return Map.of("a", FieldConfiguration.of(DataType.STRING, (fieldName, value) -> {
-                    if (value instanceof String && ((String) value).contains("bad")) {
-                        throw new IllegalArgumentException("Value contains 'bad'");
-                    }
-                }));
-            }
-        });
+        final RequestContentValidator validator = RequestContentValidator.of(
+            Settings.EMPTY,
+            new RequestSchema(Map.of("a", FieldConfiguration.of(DataType.STRING, (fieldName, value) -> {
+                if (value instanceof String && ((String) value).contains("bad")) {
+                    throw new IllegalArgumentException("Value contains 'bad'");
+                }
+            })))
+        );
         final JsonNode payload = DefaultObjectMapper.objectMapper().createObjectNode().put("a", "bad_value");
         when(httpRequest.content()).thenReturn(new BytesArray(payload.toString()));
         final ValidationResult<JsonNode> validationResult = validator.validate(request);
@@ -421,26 +278,14 @@ public class RequestContentValidatorTest {
 
     @Test
     public void testFieldConfigurationArrayValidator() throws Exception {
-        final RequestContentValidator validator = RequestContentValidator.of(new RequestContentValidator.ValidationContext() {
-            @Override
-            public Object[] params() {
-                return new Object[0];
-            }
-
-            @Override
-            public Settings settings() {
-                return Settings.EMPTY;
-            }
-
-            @Override
-            public Map<String, FieldConfiguration> allowedKeys() {
-                return Map.of("a", FieldConfiguration.of(DataType.ARRAY, (fieldName, value) -> {
-                    if (value instanceof JsonNode && ((JsonNode) value).size() > 2) {
-                        throw new IllegalArgumentException("Array too large");
-                    }
-                }));
-            }
-        });
+        final RequestContentValidator validator = RequestContentValidator.of(
+            Settings.EMPTY,
+            new RequestSchema(Map.of("a", FieldConfiguration.of(DataType.ARRAY, (fieldName, value) -> {
+                if (value instanceof JsonNode && ((JsonNode) value).size() > 2) {
+                    throw new IllegalArgumentException("Array too large");
+                }
+            })))
+        );
         final ObjectNode payload = DefaultObjectMapper.objectMapper().createObjectNode();
         payload.putArray("a").add("1").add("2").add("3");
         when(httpRequest.content()).thenReturn(new BytesArray(payload.toString()));
@@ -452,26 +297,14 @@ public class RequestContentValidatorTest {
 
     @Test
     public void testFieldConfigurationObjectValidator() throws Exception {
-        final RequestContentValidator validator = RequestContentValidator.of(new RequestContentValidator.ValidationContext() {
-            @Override
-            public Object[] params() {
-                return new Object[0];
-            }
-
-            @Override
-            public Settings settings() {
-                return Settings.EMPTY;
-            }
-
-            @Override
-            public Map<String, FieldConfiguration> allowedKeys() {
-                return Map.of("a", FieldConfiguration.of(DataType.OBJECT, (fieldName, value) -> {
-                    if (value instanceof JsonNode && !((JsonNode) value).has("required")) {
-                        throw new IllegalArgumentException("Missing required field");
-                    }
-                }));
-            }
-        });
+        final RequestContentValidator validator = RequestContentValidator.of(
+            Settings.EMPTY,
+            new RequestSchema(Map.of("a", FieldConfiguration.of(DataType.OBJECT, (fieldName, value) -> {
+                if (value instanceof JsonNode && !((JsonNode) value).has("required")) {
+                    throw new IllegalArgumentException("Missing required field");
+                }
+            })))
+        );
         final ObjectNode payload = DefaultObjectMapper.objectMapper().createObjectNode();
         payload.putObject("a").put("other", "value");
         when(httpRequest.content()).thenReturn(new BytesArray(payload.toString()));
@@ -483,70 +316,36 @@ public class RequestContentValidatorTest {
 
     @Test
     public void testValidateWithPatchNoDiff() throws Exception {
-        final RequestContentValidator validator = RequestContentValidator.of(new RequestContentValidator.ValidationContext() {
-            @Override
-            public Object[] params() {
-                return new Object[0];
-            }
-
-            @Override
-            public Settings settings() {
-                return Settings.EMPTY;
-            }
-
-            @Override
-            public Map<String, FieldConfiguration> allowedKeys() {
-                return Map.of("a", FieldConfiguration.of(DataType.STRING));
-            }
-        });
+        final RequestContentValidator validator = RequestContentValidator.of(
+            Settings.EMPTY,
+            new RequestSchema(Map.of("a", FieldConfiguration.of(DataType.STRING)))
+        );
         final JsonNode original = DefaultObjectMapper.objectMapper().createObjectNode().put("a", "value");
         final JsonNode patched = DefaultObjectMapper.objectMapper().createObjectNode().put("a", "value");
-        final ValidationResult<JsonNode> validationResult = validator.validate(request, patched, original);
+        final ValidationResult<JsonNode> validationResult = validator.validatePatch(request, patched, original);
         assertFalse(validationResult.isValid());
     }
 
     @Test
     public void testValidateWithPatchWithDiff() throws Exception {
-        final RequestContentValidator validator = RequestContentValidator.of(new RequestContentValidator.ValidationContext() {
-            @Override
-            public Object[] params() {
-                return new Object[0];
-            }
-
-            @Override
-            public Settings settings() {
-                return Settings.EMPTY;
-            }
-
-            @Override
-            public Map<String, FieldConfiguration> allowedKeys() {
-                return Map.of("a", FieldConfiguration.of(DataType.STRING));
-            }
-        });
+        final RequestContentValidator validator = RequestContentValidator.of(
+            Settings.EMPTY,
+            new RequestSchema(Map.of("a", FieldConfiguration.of(DataType.STRING)))
+        );
         final JsonNode original = DefaultObjectMapper.objectMapper().createObjectNode().put("a", "value1");
         final JsonNode patched = DefaultObjectMapper.objectMapper().createObjectNode().put("a", "value2");
-        final ValidationResult<JsonNode> validationResult = validator.validate(request, patched, original);
+        final ValidationResult<JsonNode> validationResult = validator.validatePatch(request, patched, original);
         assertTrue(validationResult.isValid());
     }
 
     @Test
     public void testPatchSkipsValidationOnUnchangedFieldsWithBlankArrayElements() throws Exception {
-        final RequestContentValidator validator = RequestContentValidator.of(new RequestContentValidator.ValidationContext() {
-            @Override
-            public Object[] params() {
-                return new Object[0];
-            }
-
-            @Override
-            public Settings settings() {
-                return Settings.EMPTY;
-            }
-
-            @Override
-            public Map<String, FieldConfiguration> allowedKeys() {
-                return Map.of("hash", FieldConfiguration.of(DataType.STRING), "backend_roles", FieldConfiguration.of(DataType.ARRAY));
-            }
-        });
+        final RequestContentValidator validator = RequestContentValidator.of(
+            Settings.EMPTY,
+            new RequestSchema(
+                Map.of("hash", FieldConfiguration.of(DataType.STRING), "backend_roles", FieldConfiguration.of(DataType.ARRAY))
+            )
+        );
         // Original has a legacy empty-string in backend_roles
         final ObjectNode original = DefaultObjectMapper.objectMapper().createObjectNode();
         original.put("hash", "oldhash");
@@ -556,28 +355,18 @@ public class RequestContentValidatorTest {
         final ObjectNode patched = original.deepCopy();
         patched.put("hash", "newhash");
 
-        final ValidationResult<JsonNode> validationResult = validator.validate(request, patched, original);
+        final ValidationResult<JsonNode> validationResult = validator.validatePatch(request, patched, original);
         assertTrue("PATCH on unrelated field should pass even with legacy blank array elements", validationResult.isValid());
     }
 
     @Test
     public void testPatchRejectsBlankArrayElementsInChangedField() throws Exception {
-        final RequestContentValidator validator = RequestContentValidator.of(new RequestContentValidator.ValidationContext() {
-            @Override
-            public Object[] params() {
-                return new Object[0];
-            }
-
-            @Override
-            public Settings settings() {
-                return Settings.EMPTY;
-            }
-
-            @Override
-            public Map<String, FieldConfiguration> allowedKeys() {
-                return Map.of("hash", FieldConfiguration.of(DataType.STRING), "backend_roles", FieldConfiguration.of(DataType.ARRAY));
-            }
-        });
+        final RequestContentValidator validator = RequestContentValidator.of(
+            Settings.EMPTY,
+            new RequestSchema(
+                Map.of("hash", FieldConfiguration.of(DataType.STRING), "backend_roles", FieldConfiguration.of(DataType.ARRAY))
+            )
+        );
         final ObjectNode original = DefaultObjectMapper.objectMapper().createObjectNode();
         original.put("hash", "oldhash");
         original.putArray("backend_roles").add("admin");
@@ -586,9 +375,24 @@ public class RequestContentValidatorTest {
         final ObjectNode patched = original.deepCopy();
         patched.putArray("backend_roles").add("").add("admin");
 
-        final ValidationResult<JsonNode> validationResult = validator.validate(request, patched, original);
+        final ValidationResult<JsonNode> validationResult = validator.validatePatch(request, patched, original);
         assertFalse("PATCH that introduces blank array elements should be rejected", validationResult.isValid());
         assertErrorMessage(validationResult.errorMessage(), RequestContentValidator.ValidationError.NULL_ARRAY_ELEMENT);
+    }
+
+    @Test
+    public void testValidateContentWithOriginalSkipsOnlyUnchangedArrays() throws Exception {
+        final var schema = new RequestSchema(
+            Map.of("hash", FieldConfiguration.of(DataType.STRING), "backend_roles", FieldConfiguration.of(DataType.ARRAY))
+        );
+        final JsonNode original = DefaultObjectMapper.readTree("{\"hash\":\"oldhash\",\"backend_roles\":[\"\"]}");
+        final JsonNode updated = DefaultObjectMapper.readTree("{\"hash\":\"newhash\",\"backend_roles\":[\"\"]}");
+
+        assertTrue(RequestContentValidator.of(Settings.EMPTY, schema).validateContent(request, updated, original).isValid());
+        assertErrorMessage(
+            RequestContentValidator.of(Settings.EMPTY, schema).validateContent(request, updated, null).errorMessage(),
+            RequestContentValidator.ValidationError.NULL_ARRAY_ELEMENT
+        );
     }
 
     @Test
@@ -606,22 +410,11 @@ public class RequestContentValidatorTest {
 
     @Test
     public void testValidatePasswordEmptyPassword() throws Exception {
-        final RequestContentValidator validator = RequestContentValidator.of(new RequestContentValidator.ValidationContext() {
-            @Override
-            public Object[] params() {
-                return new Object[] { "testuser" };
-            }
-
-            @Override
-            public Settings settings() {
-                return Settings.EMPTY;
-            }
-
-            @Override
-            public Map<String, FieldConfiguration> allowedKeys() {
-                return Map.of("password", FieldConfiguration.of(DataType.STRING));
-            }
-        });
+        final RequestContentValidator validator = RequestContentValidator.of(
+            Settings.EMPTY,
+            new RequestSchema(Map.of("password", FieldConfiguration.of(DataType.STRING))),
+            "testuser"
+        );
         final JsonNode payload = DefaultObjectMapper.objectMapper().createObjectNode().put("password", "");
         when(httpRequest.content()).thenReturn(new BytesArray(payload.toString()));
         final ValidationResult<JsonNode> validationResult = validator.validate(request);
@@ -629,23 +422,22 @@ public class RequestContentValidatorTest {
     }
 
     @Test
+    public void testValidatePasswordUsesFallbackUsernameWhenRequestHasNoName() throws Exception {
+        final var schema = new RequestSchema(Map.of("password", FieldConfiguration.of(DataType.STRING)));
+        final JsonNode payload = DefaultObjectMapper.readTree("{\"password\":\"a\"}");
+
+        assertErrorMessage(
+            RequestContentValidator.of(Settings.EMPTY, schema, "testuser").validate(request, payload).errorMessage(),
+            RequestContentValidator.ValidationError.WEAK_PASSWORD
+        );
+    }
+
+    @Test
     public void testNestedNullInArray() throws Exception {
-        final RequestContentValidator validator = RequestContentValidator.of(new RequestContentValidator.ValidationContext() {
-            @Override
-            public Object[] params() {
-                return new Object[0];
-            }
-
-            @Override
-            public Settings settings() {
-                return Settings.EMPTY;
-            }
-
-            @Override
-            public Map<String, FieldConfiguration> allowedKeys() {
-                return Map.of("a", FieldConfiguration.of(DataType.OBJECT));
-            }
-        });
+        final RequestContentValidator validator = RequestContentValidator.of(
+            Settings.EMPTY,
+            new RequestSchema(Map.of("a", FieldConfiguration.of(DataType.OBJECT)))
+        );
         final ObjectNode payload = DefaultObjectMapper.objectMapper().createObjectNode();
         final ObjectNode nested = payload.putObject("a");
         nested.putArray("inner").add(NullNode.getInstance());
@@ -770,27 +562,10 @@ public class RequestContentValidatorTest {
 
     @Test
     public void testValidatePassword() throws Exception {
-        final RequestContentValidator validator = RequestContentValidator.of(new RequestContentValidator.ValidationContext() {
-            @Override
-            public Object[] params() {
-                return new Object[0];
-            }
-
-            @Override
-            public Settings settings() {
-                return Settings.EMPTY;
-            }
-
-            @Override
-            public Set<String> mandatoryKeys() {
-                return ImmutableSet.of("password");
-            }
-
-            @Override
-            public Map<String, FieldConfiguration> allowedKeys() {
-                return ImmutableMap.of("password", FieldConfiguration.of(DataType.STRING));
-            }
-        });
+        final RequestContentValidator validator = RequestContentValidator.of(
+            Settings.EMPTY,
+            new RequestSchema(ImmutableMap.of("password", FieldConfiguration.of(DataType.STRING)), ImmutableSet.of("password"), Set.of())
+        );
         ObjectNode payload = DefaultObjectMapper.objectMapper().createObjectNode().put("password", "a");
         when(httpRequest.content()).thenReturn(new BytesArray(payload.toString()));
         ValidationResult<JsonNode> validationResult = validator.validate(request);
@@ -804,20 +579,10 @@ public class RequestContentValidatorTest {
 
     @Test
     public void testValidationSuccess() throws Exception {
-        final RequestContentValidator validator = RequestContentValidator.of(new RequestContentValidator.ValidationContext() {
-            @Override
-            public Object[] params() {
-                return new Object[0];
-            }
-
-            @Override
-            public Settings settings() {
-                return Settings.EMPTY;
-            }
-
-            @Override
-            public Map<String, FieldConfiguration> allowedKeys() {
-                return ImmutableMap.of(
+        final RequestContentValidator validator = RequestContentValidator.of(
+            Settings.EMPTY,
+            new RequestSchema(
+                ImmutableMap.of(
                     "a",
                     FieldConfiguration.of(DataType.ARRAY),
                     "b",
@@ -830,9 +595,9 @@ public class RequestContentValidatorTest {
                     FieldConfiguration.of(DataType.BOOLEAN),
                     "f",
                     FieldConfiguration.of(DataType.INTEGER)
-                );
-            }
-        });
+                )
+            )
+        );
 
         ObjectNode payload = DefaultObjectMapper.objectMapper().createObjectNode().putObject("a");
         payload.putArray("a").add("arrray");
@@ -1191,27 +956,12 @@ public class RequestContentValidatorTest {
     }
 
     private RequestContentValidator stringValidator(final Settings settings, final DataType type) {
-        return RequestContentValidator.of(new RequestContentValidator.ValidationContext() {
-            @Override
-            public Object[] params() {
-                return new Object[0];
-            }
-
-            @Override
-            public Settings settings() {
-                return settings;
-            }
-
-            @Override
-            public Map<String, FieldConfiguration> allowedKeys() {
-                return Map.of(
-                    "description",
-                    FieldConfiguration.of(DataType.STRING),
-                    "backend_roles",
-                    FieldConfiguration.of(DataType.ARRAY)
-                );
-            }
-        });
+        return RequestContentValidator.of(
+            settings,
+            new RequestSchema(
+                Map.of("description", FieldConfiguration.of(DataType.STRING), "backend_roles", FieldConfiguration.of(DataType.ARRAY))
+            )
+        );
     }
 
     private void assertStringLengthError(final ValidationResult<JsonNode> validationResult, final int expectedLimit) throws IOException {
@@ -1276,7 +1026,7 @@ public class RequestContentValidatorTest {
         final JsonNode patched = DefaultObjectMapper.objectMapper()
             .createObjectNode()
             .put("description", repeat('a', CONFIGURED_MAX_STRING_LENGTH + 1));
-        final ValidationResult<JsonNode> validationResult = validator.validate(request, patched, original);
+        final ValidationResult<JsonNode> validationResult = validator.validatePatch(request, patched, original);
         assertFalse(validationResult.isValid());
         assertStringLengthError(validationResult, CONFIGURED_MAX_STRING_LENGTH);
     }

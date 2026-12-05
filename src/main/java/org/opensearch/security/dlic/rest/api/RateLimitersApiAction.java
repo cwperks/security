@@ -13,7 +13,6 @@ package org.opensearch.security.dlic.rest.api;
 
 import java.util.Collections;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 
 import com.google.common.collect.ImmutableList;
@@ -21,7 +20,6 @@ import com.google.common.collect.ImmutableMap;
 
 import org.opensearch.action.index.IndexResponse;
 import org.opensearch.cluster.service.ClusterService;
-import org.opensearch.common.settings.Settings;
 import org.opensearch.core.rest.RestStatus;
 import org.opensearch.core.xcontent.ToXContent;
 import org.opensearch.rest.RestRequest;
@@ -30,6 +28,7 @@ import org.opensearch.security.dlic.rest.validation.RequestContentValidator;
 import org.opensearch.security.dlic.rest.validation.RequestContentValidator.DataType;
 import org.opensearch.security.dlic.rest.validation.RequestContentValidator.FieldConfiguration;
 import org.opensearch.security.dlic.rest.validation.RequestContentValidator.FieldValidator;
+import org.opensearch.security.dlic.rest.validation.RequestContentValidator.RequestSchema;
 import org.opensearch.security.dlic.rest.validation.ValidationResult;
 import org.opensearch.security.securityconf.impl.CType;
 import org.opensearch.security.securityconf.impl.v7.ConfigV7;
@@ -131,23 +130,13 @@ public class RateLimitersApiAction extends AbstractApiAction {
             }
 
             @Override
-            public RequestContentValidator createRequestContentValidator(Object... params) {
-                return RequestContentValidator.of(new RequestContentValidator.ValidationContext() {
-                    @Override
-                    public Object[] params() {
-                        return params;
-                    }
+            public RequestContentValidator createRequestContentValidator(String entityName) {
+                final ImmutableMap.Builder<String, FieldConfiguration> allowedKeys = ImmutableMap.builder();
 
-                    @Override
-                    public Settings settings() {
-                        return securityApiDependencies.settings();
-                    }
-
-                    @Override
-                    public Map<String, FieldConfiguration> allowedKeys() {
-                        final ImmutableMap.Builder<String, FieldConfiguration> allowedKeys = ImmutableMap.builder();
-
-                        return allowedKeys.put(TYPE_JSON_PROPERTY, FieldConfiguration.of(DataType.STRING))
+                return RequestContentValidator.of(
+                    securityApiDependencies.settings(),
+                    new RequestSchema(
+                        allowedKeys.put(TYPE_JSON_PROPERTY, FieldConfiguration.of(DataType.STRING))
                             .put(
                                 IGNORE_HOSTS_JSON_PROPERTY,
                                 FieldConfiguration.of(DataType.ARRAY, RequestContentValidator.ARRAY_OF_STRINGS_VALIDATOR)
@@ -158,9 +147,9 @@ public class RateLimitersApiAction extends AbstractApiAction {
                             .put(BLOCK_EXPIRY_JSON_PROPERTY, FieldConfiguration.of(DataType.INTEGER, NON_NEGATIVE_INTEGER_VALIDATOR))
                             .put(MAX_BLOCKED_CLIENTS_JSON_PROPERTY, FieldConfiguration.of(DataType.INTEGER, NON_NEGATIVE_INTEGER_VALIDATOR))
                             .put(MAX_TRACKED_CLIENTS_JSON_PROPERTY, FieldConfiguration.of(DataType.INTEGER, NON_NEGATIVE_INTEGER_VALIDATOR))
-                            .build();
-                    }
-                });
+                            .build()
+                    )
+                );
             }
         };
     }

@@ -22,6 +22,8 @@ import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.IntStream;
 
+import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.ImmutableSet;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
@@ -44,31 +46,17 @@ import static org.opensearch.security.support.ConfigConstants.SECURITY_RESTAPI_M
 import static org.opensearch.security.support.ConfigConstants.SECURITY_RESTAPI_MAX_STRING_LENGTH_DEFAULT;
 import static org.opensearch.security.support.ConfigConstants.SECURITY_RESTAPI_PASSWORD_VALIDATION_ERROR_MESSAGE;
 
+/** Per-entity validator. Failed results retain this instance for error serialization. */
 public class RequestContentValidator implements ToXContent {
 
-    public final static RequestContentValidator NOOP_VALIDATOR = new RequestContentValidator(new ValidationContext() {
-        @Override
-        public Object[] params() {
-            return new Object[0];
-        }
-
-        @Override
-        public Settings settings() {
-            return Settings.EMPTY;
-        }
-
-        @Override
-        public Map<String, FieldConfiguration> allowedKeys() {
-            return Collections.emptyMap();
-        }
-    }) {
+    public final static RequestContentValidator NOOP_VALIDATOR = new RequestContentValidator(Settings.EMPTY, new RequestSchema(Map.of())) {
         @Override
         public ValidationResult<JsonNode> validate(RestRequest request) {
             return ValidationResult.success(DefaultObjectMapper.objectMapper().createObjectNode());
         }
 
         @Override
-        public ValidationResult<JsonNode> validate(RestRequest request, JsonNode jsonNode) {
+        public ValidationResult<JsonNode> validateContent(RestRequest request, JsonNode jsonNode, JsonNode originalContent) {
             return ValidationResult.success(DefaultObjectMapper.objectMapper().createObjectNode());
         }
     };
@@ -162,26 +150,16 @@ public class RequestContentValidator implements ToXContent {
         }
     }
 
-    public interface ValidationContext {
-
-        default boolean hasParams() {
-            return params() != null && params().length > 0;
+    public record RequestSchema(Map<String, FieldConfiguration> fields, Set<String> required, Set<String> requiredAnyOf) {
+        public RequestSchema {
+            fields = ImmutableMap.copyOf(fields);
+            required = ImmutableSet.copyOf(required);
+            requiredAnyOf = ImmutableSet.copyOf(requiredAnyOf);
         }
 
-        default Set<String> mandatoryKeys() {
-            return Collections.emptySet();
+        public RequestSchema(Map<String, FieldConfiguration> fields) {
+            this(fields, Set.of(), Set.of());
         }
-
-        default Set<String> mandatoryOrKeys() {
-            return Collections.emptySet();
-        }
-
-        Object[] params();
-
-        Settings settings();
-
-        Map<String, FieldConfiguration> allowedKeys();
-
     }
 
     protected ValidationError validationError;
@@ -189,7 +167,9 @@ public class RequestContentValidator implements ToXContent {
     /** The effective max string length that was exceeded, captured so the error response can report the configured limit. */
     protected int maxStringLengthLimit = SECURITY_RESTAPI_MAX_STRING_LENGTH_DEFAULT;
 
-    protected final ValidationContext validationContext;
+    private final Settings settings;
+    private final RequestSchema schema;
+    private final String passwordUsernameFallback;
 
     protected final Map<String, String> wrongDataTypes = new HashMap<>();
 
@@ -200,20 +180,15 @@ public class RequestContentValidator implements ToXContent {
 
     private final Set<String> missingMandatoryOrKeys = new HashSet<>();
 
-    protected RequestContentValidator(final ValidationContext validationContext) {
-        this.validationError = ValidationError.NONE;
-        this.validationContext = validationContext;
+    protected RequestContentValidator(final Settings settings, final RequestSchema schema) {
+        this(settings, schema, null);
     }
 
-    private JsonNode originalContent;
-
-    /**
-     * Sets the original content for patch-aware validation.
-     * When set, the null/blank array element check will only validate fields that changed.
-     */
-    public RequestContentValidator withOriginalContent(final JsonNode originalContent) {
-        this.originalContent = originalContent;
-        return this;
+    private RequestContentValidator(final Settings settings, final RequestSchema schema, final String passwordUsernameFallback) {
+        this.validationError = ValidationError.NONE;
+        this.settings = settings;
+        this.schema = schema;
+        this.passwordUsernameFallback = passwordUsernameFallback;
     }
 
     public ValidationResult<JsonNode> validate(final RestRequest request) throws IOException {
@@ -221,25 +196,36 @@ public class RequestContentValidator implements ToXContent {
     }
 
     public ValidationResult<JsonNode> validate(final RestRequest request, final JsonNode jsonContent) throws IOException {
-        return validateContentSize(jsonContent).map(this::validateJsonKeys)
-            .map(this::validateDataType)
-            .map(this::nullValuesInArrayValidator)
-            .map(this::validateStringLength)
-            .map(ignored -> validatePassword(request, jsonContent));
+        return validateContent(request, jsonContent, null);
     }
 
-    public ValidationResult<JsonNode> validate(final RestRequest request, final JsonNode patchedContent, final JsonNode originalContent)
+    /**
+     * Validates an entity. If original content is supplied, only changed fields are checked for null or blank array elements.
+     */
+    public ValidationResult<JsonNode> validateContent(final RestRequest request, final JsonNode jsonContent, final JsonNode originalContent)
         throws IOException {
+        return validateFields(request, jsonContent, originalContent);
+    }
+
+    public ValidationResult<JsonNode> validatePatch(
+        final RestRequest request,
+        final JsonNode patchedContent,
+        final JsonNode originalContent
+    ) throws IOException {
         JsonNode patch = Jackson3JsonDiff.asJson(originalContent, patchedContent);
         if (patch.isEmpty()) {
             return ValidationResult.error(RestStatus.OK, payload(RestStatus.OK, "No updates required"));
         }
-        this.originalContent = originalContent;
-        return validateContentSize(patchedContent).map(this::validateJsonKeys)
+        return validateFields(request, patchedContent, originalContent);
+    }
+
+    private ValidationResult<JsonNode> validateFields(final RestRequest request, final JsonNode jsonContent, final JsonNode originalContent)
+        throws IOException {
+        return validateContentSize(jsonContent).map(this::validateJsonKeys)
             .map(this::validateDataType)
-            .map(this::nullValuesInArrayValidator)
+            .map(content -> nullValuesInArrayValidator(content, originalContent))
             .map(this::validateStringLength)
-            .map(ignored -> validatePassword(request, patchedContent));
+            .map(content -> validatePassword(request, content));
     }
 
     private ValidationResult<JsonNode> parseRequestContent(final RestRequest request) {
@@ -264,15 +250,14 @@ public class RequestContentValidator implements ToXContent {
         final Set<String> requestedKeys = new HashSet<>();
         jsonContent.propertyNames().spliterator().forEachRemaining(requestedKeys::add);
         // mandatory settings, one of ...
-        if (Collections.disjoint(requestedKeys, validationContext.mandatoryOrKeys())) {
-            missingMandatoryOrKeys.addAll(validationContext.mandatoryOrKeys());
+        if (Collections.disjoint(requestedKeys, schema.requiredAnyOf())) {
+            missingMandatoryOrKeys.addAll(schema.requiredAnyOf());
         }
-        final Set<String> mandatory = new HashSet<>(validationContext.mandatoryKeys());
+        final Set<String> mandatory = new HashSet<>(schema.required());
         mandatory.removeAll(requestedKeys);
         missingMandatoryKeys.addAll(mandatory);
 
-        final Set<String> allowed = new HashSet<>(validationContext.allowedKeys().keySet());
-        requestedKeys.removeAll(allowed);
+        requestedKeys.removeAll(schema.fields().keySet());
         invalidKeys.addAll(requestedKeys);
 
         if (!missingMandatoryKeys.isEmpty() || !invalidKeys.isEmpty() || !missingMandatoryOrKeys.isEmpty()) {
@@ -283,7 +268,7 @@ public class RequestContentValidator implements ToXContent {
     }
 
     private ValidationResult<JsonNode> validateDataType(final JsonNode jsonContent) {
-        final Map<String, FieldConfiguration> fieldConfigs = validationContext.allowedKeys();
+        final Map<String, FieldConfiguration> fieldConfigs = schema.fields();
 
         try (final JsonParser parser = DefaultObjectMapper.objectMapper().treeAsTokens(jsonContent)) {
             JsonToken token;
@@ -378,8 +363,8 @@ public class RequestContentValidator implements ToXContent {
         return ValidationResult.success(jsonContent);
     }
 
-    private ValidationResult<JsonNode> nullValuesInArrayValidator(final JsonNode jsonContent) {
-        final Set<String> allowedKeys = validationContext.allowedKeys().keySet();
+    private ValidationResult<JsonNode> nullValuesInArrayValidator(final JsonNode jsonContent, final JsonNode originalContent) {
+        final Set<String> allowedKeys = schema.fields().keySet();
 
         for (final String key : allowedKeys) {
             final JsonNode value = jsonContent.get(key);
@@ -414,8 +399,7 @@ public class RequestContentValidator implements ToXContent {
     }
 
     private ValidationResult<JsonNode> validateStringLength(final JsonNode jsonContent) {
-        final int maxStringLength = validationContext.settings()
-            .getAsInt(SECURITY_RESTAPI_MAX_STRING_LENGTH, SECURITY_RESTAPI_MAX_STRING_LENGTH_DEFAULT);
+        final int maxStringLength = settings.getAsInt(SECURITY_RESTAPI_MAX_STRING_LENGTH, SECURITY_RESTAPI_MAX_STRING_LENGTH_DEFAULT);
         if (exceedsMaxStringLength(jsonContent, maxStringLength)) {
             this.maxStringLengthLimit = maxStringLength;
             this.validationError = ValidationError.STRING_EXCEEDS_MAX_LENGTH;
@@ -438,14 +422,13 @@ public class RequestContentValidator implements ToXContent {
 
     private ValidationResult<JsonNode> validatePassword(final RestRequest request, final JsonNode jsonContent) {
         if (jsonContent.has("password")) {
-            final PasswordValidator passwordValidator = PasswordValidator.of(validationContext.settings());
+            final PasswordValidator passwordValidator = PasswordValidator.of(settings);
             final String password = jsonContent.get("password").asString();
             if (Strings.isNullOrEmpty(password)) {
                 this.validationError = ValidationError.INVALID_PASSWORD_TOO_SHORT;
                 return ValidationResult.error(RestStatus.BAD_REQUEST, this);
             }
-            final String username = Optional.ofNullable(request.param("name"))
-                .orElseGet(() -> validationContext.hasParams() ? (String) validationContext.params()[0] : null);
+            final String username = Optional.ofNullable(request.param("name")).orElse(passwordUsernameFallback);
             if (Strings.isNullOrEmpty(username)) {
                 if (LOGGER.isDebugEnabled()) {
                     LOGGER.debug("Unable to validate username because no user is given");
@@ -476,8 +459,7 @@ public class RequestContentValidator implements ToXContent {
                 builder.field("status", "error");
                 builder.field(
                     "reason",
-                    validationContext.settings()
-                        .get(SECURITY_RESTAPI_PASSWORD_VALIDATION_ERROR_MESSAGE, "Password does not match minimum criteria")
+                    settings.get(SECURITY_RESTAPI_PASSWORD_VALIDATION_ERROR_MESSAGE, "Password does not match minimum criteria")
                 );
                 break;
             case WRONG_DATATYPE:
@@ -509,42 +491,12 @@ public class RequestContentValidator implements ToXContent {
         }
     }
 
-    public static RequestContentValidator of(final ValidationContext validationContext) {
-        return new RequestContentValidator(new ValidationContext() {
+    public static RequestContentValidator of(final Settings settings, final RequestSchema schema) {
+        return new RequestContentValidator(settings, schema);
+    }
 
-            private final Object[] params = validationContext.params();
-
-            private final Set<String> mandatoryKeys = validationContext.mandatoryKeys();
-
-            private final Set<String> mandatoryOrKeys = validationContext.mandatoryOrKeys();
-
-            private final Map<String, FieldConfiguration> allowedKeys = validationContext.allowedKeys();
-
-            @Override
-            public Settings settings() {
-                return validationContext.settings();
-            }
-
-            @Override
-            public Object[] params() {
-                return params;
-            }
-
-            @Override
-            public Set<String> mandatoryKeys() {
-                return mandatoryKeys;
-            }
-
-            @Override
-            public Set<String> mandatoryOrKeys() {
-                return mandatoryOrKeys;
-            }
-
-            @Override
-            public Map<String, FieldConfiguration> allowedKeys() {
-                return allowedKeys;
-            }
-        });
+    public static RequestContentValidator of(final Settings settings, final RequestSchema schema, final String passwordUsernameFallback) {
+        return new RequestContentValidator(settings, schema, passwordUsernameFallback);
     }
 
     public enum ValidationError {

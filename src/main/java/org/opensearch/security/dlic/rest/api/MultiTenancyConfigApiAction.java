@@ -13,7 +13,6 @@ package org.opensearch.security.dlic.rest.api;
 
 import java.io.IOException;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -25,7 +24,6 @@ import com.google.common.collect.ImmutableMap;
 
 import org.opensearch.action.index.IndexResponse;
 import org.opensearch.cluster.service.ClusterService;
-import org.opensearch.common.settings.Settings;
 import org.opensearch.core.xcontent.ToXContent;
 import org.opensearch.rest.RestChannel;
 import org.opensearch.rest.RestRequest;
@@ -33,6 +31,7 @@ import org.opensearch.security.dlic.rest.validation.EndpointValidator;
 import org.opensearch.security.dlic.rest.validation.RequestContentValidator;
 import org.opensearch.security.dlic.rest.validation.RequestContentValidator.DataType;
 import org.opensearch.security.dlic.rest.validation.RequestContentValidator.FieldConfiguration;
+import org.opensearch.security.dlic.rest.validation.RequestContentValidator.RequestSchema;
 import org.opensearch.security.securityconf.impl.CType;
 import org.opensearch.security.securityconf.impl.DashboardSignInOption;
 import org.opensearch.security.securityconf.impl.SecurityDynamicConfiguration;
@@ -125,21 +124,11 @@ public class MultiTenancyConfigApiAction extends AbstractApiAction {
             }
 
             @Override
-            public RequestContentValidator createRequestContentValidator(Object... params) {
-                return RequestContentValidator.of(new RequestContentValidator.ValidationContext() {
-                    @Override
-                    public Object[] params() {
-                        return params;
-                    }
-
-                    @Override
-                    public Settings settings() {
-                        return securityApiDependencies.settings();
-                    }
-
-                    @Override
-                    public Map<String, FieldConfiguration> allowedKeys() {
-                        return ImmutableMap.<String, FieldConfiguration>builder()
+            public RequestContentValidator createRequestContentValidator(String entityName) {
+                return RequestContentValidator.of(
+                    securityApiDependencies.settings(),
+                    new RequestSchema(
+                        ImmutableMap.<String, FieldConfiguration>builder()
                             .put(
                                 DEFAULT_TENANT_JSON_PROPERTY,
                                 FieldConfiguration.of(
@@ -155,9 +144,9 @@ public class MultiTenancyConfigApiAction extends AbstractApiAction {
                                 arraySizeValidator(PREFERRED_TENANTS_MAX_SIZE).validate(fieldName, value);
                                 ARRAY_OF_STRINGS_VALIDATOR.validate(fieldName, value);
                             }))
-                            .build();
-                    }
-                });
+                            .build()
+                    )
+                );
             }
         };
     }

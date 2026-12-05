@@ -390,7 +390,7 @@ public class RollbackVersionApiAction extends AbstractApiAction {
             }
 
             @Override
-            public RequestContentValidator createRequestContentValidator(Object... params) {
+            public RequestContentValidator createRequestContentValidator(String entityName) {
                 return RequestContentValidator.NOOP_VALIDATOR;
             }
         };

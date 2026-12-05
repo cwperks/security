@@ -216,6 +216,10 @@ public interface EndpointValidator {
         return ValidationResult.success(securityConfigurations);
     }
 
-    RequestContentValidator createRequestContentValidator(final Object... params);
+    default RequestContentValidator createRequestContentValidator() {
+        return createRequestContentValidator(null);
+    }
+
+    RequestContentValidator createRequestContentValidator(final String entityName);
 
 }

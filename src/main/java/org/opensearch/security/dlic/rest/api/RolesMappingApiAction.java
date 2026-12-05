@@ -13,7 +13,6 @@ package org.opensearch.security.dlic.rest.api;
 
 import java.io.IOException;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 
 import com.google.common.collect.ImmutableList;
@@ -22,12 +21,12 @@ import com.google.common.collect.ImmutableSet;
 
 import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.inject.Inject;
-import org.opensearch.common.settings.Settings;
 import org.opensearch.rest.RestRequest.Method;
 import org.opensearch.security.dlic.rest.validation.EndpointValidator;
 import org.opensearch.security.dlic.rest.validation.RequestContentValidator;
 import org.opensearch.security.dlic.rest.validation.RequestContentValidator.DataType;
 import org.opensearch.security.dlic.rest.validation.RequestContentValidator.FieldConfiguration;
+import org.opensearch.security.dlic.rest.validation.RequestContentValidator.RequestSchema;
 import org.opensearch.security.dlic.rest.validation.ValidationResult;
 import org.opensearch.security.securityconf.impl.CType;
 import org.opensearch.threadpool.ThreadPool;
@@ -161,38 +160,25 @@ public class RolesMappingApiAction extends AbstractApiAction {
             }
 
             @Override
-            public RequestContentValidator createRequestContentValidator(Object... params) {
-                return RequestContentValidator.of(new RequestContentValidator.ValidationContext() {
-                    @Override
-                    public Object[] params() {
-                        return params;
-                    }
-
-                    @Override
-                    public Settings settings() {
-                        return securityApiDependencies.settings();
-                    }
-
-                    @Override
-                    public Set<String> mandatoryOrKeys() {
-                        return ImmutableSet.of("and_backend_roles", "backend_roles", "hosts", "users");
-                    }
-
-                    @Override
-                    public Map<String, FieldConfiguration> allowedKeys() {
-                        final ImmutableMap.Builder<String, FieldConfiguration> allowedKeys = ImmutableMap.builder();
-                        if (isCurrentUserAdmin()) {
-                            allowedKeys.put("hidden", FieldConfiguration.of(DataType.BOOLEAN));
-                            allowedKeys.put("reserved", FieldConfiguration.of(DataType.BOOLEAN));
-                        }
-                        return allowedKeys.put("backend_roles", FieldConfiguration.of(DataType.ARRAY))
+            public RequestContentValidator createRequestContentValidator(String entityName) {
+                final ImmutableMap.Builder<String, FieldConfiguration> allowedKeys = ImmutableMap.builder();
+                if (isCurrentUserAdmin()) {
+                    allowedKeys.put("hidden", FieldConfiguration.of(DataType.BOOLEAN));
+                    allowedKeys.put("reserved", FieldConfiguration.of(DataType.BOOLEAN));
+                }
+                return RequestContentValidator.of(
+                    securityApiDependencies.settings(),
+                    new RequestSchema(
+                        allowedKeys.put("backend_roles", FieldConfiguration.of(DataType.ARRAY))
                             .put("and_backend_roles", FieldConfiguration.of(DataType.ARRAY))
                             .put("hosts", FieldConfiguration.of(DataType.ARRAY))
                             .put("users", FieldConfiguration.of(DataType.ARRAY))
                             .put("description", FieldConfiguration.of(DataType.STRING))
-                            .build();
-                    }
-                });
+                            .build(),
+                        Set.of(),
+                        ImmutableSet.of("and_backend_roles", "backend_roles", "hosts", "users")
+                    )
+                );
             }
         };
     }
