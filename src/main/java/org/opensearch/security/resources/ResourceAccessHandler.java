@@ -275,7 +275,8 @@ public class ResourceAccessHandler {
             return;
         }
 
-        resourceSharingIndexHandler.fetchSharingInfo(resourceIndex, resourceId, ActionListener.wrap(sharingInfo -> {
+        final ResourceDocumentRef resource = new ResourceDocumentRef(resourceIndex, resourceId);
+        resourceSharingIndexHandler.fetchSharingInfo(resource, ActionListener.wrap(sharingInfo -> {
             // sharingInfo may be null when cluster has enabled resource-sharing protection for that index, but have not migrated any
             // records.
             // This also means that for non-existing documents, the evaluator will return 403 instead
@@ -510,7 +511,8 @@ public class ResourceAccessHandler {
             );
             return;
         }
-        this.resourceSharingIndexHandler.fetchSharingInfo(resourceIndex, resourceId, ActionListener.wrap(sharingInfo -> {
+        final ResourceDocumentRef resource = new ResourceDocumentRef(resourceIndex, resourceId);
+        this.resourceSharingIndexHandler.fetchSharingInfo(resource, ActionListener.wrap(sharingInfo -> {
             LOGGER.debug("Successfully fetched sharing info for resource {} in index {}", resourceId, resourceType);
             listener.onResponse(sharingInfo);
         }, e -> {
