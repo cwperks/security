@@ -82,18 +82,19 @@ public class ResourceAccessEvaluator {
             return null;
         }
 
-        final ResourceRequest resourceRequest = resourceRequest(request);
-        if (resourceRequest == null) {
+        final ResourceRequest incoming = resourceRequest(request);
+        if (incoming == null) {
             return null;
         }
 
-        final GatingResourceResolver resolver = resourcePluginInfo.gatingResolver(resourceRequest.type());
-        if (resolver != null) {
-            final String governingType = resolver.gatingResourceType();
-            return protectedTypes.contains(governingType) ? new GoverningResource(resourceRequest, resolver, governingType) : null;
+        final GatingResourceResolver resolver = resourcePluginInfo.gatingResolver(incoming.type());
+        if (resolver == null) {
+            return selectNamedResource(incoming, protectedTypes);
         }
 
-        return selectNamedResource(resourceRequest, protectedTypes);
+        // An operation governed by another resource may not name a resource of its own yet, such as on create.
+        final String governingType = resolver.gatingResourceType();
+        return protectedTypes.contains(governingType) ? new GoverningResource(incoming, resolver, governingType) : null;
     }
 
     private NamedResource selectNamedResource(ResourceRequest request, List<String> protectedTypes) {
@@ -122,16 +123,18 @@ public class ResourceAccessEvaluator {
     }
 
     private void resolveAndCheck(GoverningResource target, String action, ActionListener<Evaluation> listener) {
+        // Resolution may run as the plugin, but the permission check and the action must run as the caller.
         final Supplier<ThreadContext.StoredContext> callerContext = threadContext.newRestorableContext(true);
+        final ResourceRequest incoming = target.request();
         final ActionListener<Collection<String>> onResolution = ActionListener.wrap(
             ids -> checkResolvedResources(target, ids, action, listener),
             e -> {
-                log.debug("Failed to resolve the governing resource for request type {}: {}", target.request().type(), e.getMessage());
-                listener.onResponse(denied(action, target.request().reference()));
+                log.debug("Failed to resolve the governing resource for request type {}: {}", incoming.type(), e.getMessage());
+                listener.onResponse(denied(action, incoming.reference()));
             }
         );
         target.resolver()
-            .resolveGatingResourceIds(target.request().actionRequest(), new ContextPreservingActionListener<>(callerContext, onResolution));
+            .resolveGatingResourceIds(incoming.actionRequest(), new ContextPreservingActionListener<>(callerContext, onResolution));
     }
 
     private void checkResolvedResources(
@@ -140,12 +143,12 @@ public class ResourceAccessEvaluator {
         String action,
         ActionListener<Evaluation> listener
     ) {
-        final String type = target.type();
+        final String governingType = target.governingType();
         // A missing resolved id means one item is still unauthorized; dropping it would check only the other items.
         if (resolvedIds == null || resolvedIds.isEmpty() || resolvedIds.stream().anyMatch(Strings::isNullOrEmpty)) {
             log.debug(
                 "No governing resource of type {} resolved for some item of request type {}; action {} is not allowed",
-                type,
+                governingType,
                 target.request().type(),
                 action
             );
@@ -154,9 +157,9 @@ public class ResourceAccessEvaluator {
         }
 
         final AuthorizedResource governingResources = new AuthorizedResource(
-            type,
+            governingType,
             resolvedIds.stream().distinct().toList(),
-            resourcePluginInfo.indexByType(type)
+            resourcePluginInfo.indexByType(governingType)
         );
         checkPermission(governingResources, action, listener);
     }
@@ -197,7 +200,9 @@ public class ResourceAccessEvaluator {
     private record NamedResource(AuthorizedResource resource) implements AuthorizationTarget {
     }
 
-    private record GoverningResource(ResourceRequest request, GatingResourceResolver resolver, String type) implements AuthorizationTarget {
+    private record GoverningResource(ResourceRequest request, GatingResourceResolver resolver, String governingType)
+        implements
+            AuthorizationTarget {
     }
 
     /**
