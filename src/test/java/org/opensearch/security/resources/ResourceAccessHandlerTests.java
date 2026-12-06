@@ -103,10 +103,10 @@ public class ResourceAccessHandlerTests {
         when(doc.isCreatedBy("alice")).thenReturn(true);
 
         doAnswer(inv -> {
-            ActionListener<ResourceSharing> l = inv.getArgument(2);
+            ActionListener<ResourceSharing> l = inv.getArgument(1);
             l.onResponse(doc);
             return null;
-        }).when(sharingIndexHandler).fetchSharingInfo(eq(INDEX), eq(RESOURCE_ID), any());
+        }).when(sharingIndexHandler).fetchSharingInfo(eq(new ResourceDocumentRef(INDEX, RESOURCE_ID)), any());
 
         ActionListener<Boolean> listener = mock(ActionListener.class);
         handler.hasPermission(RESOURCE_ID, TYPE, ACTION, listener);
@@ -131,10 +131,10 @@ public class ResourceAccessHandlerTests {
 
         // Return the sharing doc from the index handler
         doAnswer(inv -> {
-            ActionListener<ResourceSharing> l = inv.getArgument(2);
+            ActionListener<ResourceSharing> l = inv.getArgument(1);
             l.onResponse(doc);
             return null;
-        }).when(sharingIndexHandler).fetchSharingInfo(eq(INDEX), eq(RESOURCE_ID), any());
+        }).when(sharingIndexHandler).fetchSharingInfo(eq(new ResourceDocumentRef(INDEX, RESOURCE_ID)), any());
 
         ActionListener<Boolean> listener = mock(ActionListener.class);
         handler.hasPermission(RESOURCE_ID, TYPE, ACTION, listener);
@@ -152,10 +152,10 @@ public class ResourceAccessHandlerTests {
         when(doc.getAccessLevelsForUser(user)).thenReturn(Collections.emptySet());
 
         doAnswer(inv -> {
-            ActionListener<ResourceSharing> l = inv.getArgument(2);
+            ActionListener<ResourceSharing> l = inv.getArgument(1);
             l.onResponse(doc);
             return null;
-        }).when(sharingIndexHandler).fetchSharingInfo(eq(INDEX), eq(RESOURCE_ID), any());
+        }).when(sharingIndexHandler).fetchSharingInfo(eq(new ResourceDocumentRef(INDEX, RESOURCE_ID)), any());
 
         ActionListener<Boolean> listener = mock(ActionListener.class);
         handler.hasPermission(RESOURCE_ID, TYPE, ACTION, listener);
@@ -191,10 +191,10 @@ public class ResourceAccessHandlerTests {
         when(ag.resolve(any())).thenReturn(ImmutableSet.of("read"));
 
         doAnswer(inv -> {
-            ActionListener<ResourceSharing> l = inv.getArgument(2);
+            ActionListener<ResourceSharing> l = inv.getArgument(1);
             l.onResponse(resourceDoc);
             return null;
-        }).when(sharingIndexHandler).fetchSharingInfo(eq(INDEX), eq(RESOURCE_ID), any());
+        }).when(sharingIndexHandler).fetchSharingInfo(eq(new ResourceDocumentRef(INDEX, RESOURCE_ID)), any());
 
         // Workspaces are resolved in a single batched mget, not per-workspace GETs.
         doAnswer(inv -> {
@@ -231,10 +231,10 @@ public class ResourceAccessHandlerTests {
         when(workspaceDoc.getAccessLevelsForUser(user)).thenReturn(Collections.emptySet());
 
         doAnswer(inv -> {
-            ActionListener<ResourceSharing> l = inv.getArgument(2);
+            ActionListener<ResourceSharing> l = inv.getArgument(1);
             l.onResponse(resourceDoc);
             return null;
-        }).when(sharingIndexHandler).fetchSharingInfo(eq(INDEX), eq(RESOURCE_ID), any());
+        }).when(sharingIndexHandler).fetchSharingInfo(eq(new ResourceDocumentRef(INDEX, RESOURCE_ID)), any());
 
         doAnswer(inv -> {
             ActionListener<java.util.Map<String, ResourceSharing>> l = inv.getArgument(2);
@@ -265,10 +265,10 @@ public class ResourceAccessHandlerTests {
         when(resourceDoc.getWorkspaces()).thenReturn(Collections.emptySet());
 
         doAnswer(inv -> {
-            ActionListener<ResourceSharing> l = inv.getArgument(2);
+            ActionListener<ResourceSharing> l = inv.getArgument(1);
             l.onResponse(resourceDoc);
             return null;
-        }).when(sharingIndexHandler).fetchSharingInfo(eq(INDEX), eq(RESOURCE_ID), any());
+        }).when(sharingIndexHandler).fetchSharingInfo(eq(new ResourceDocumentRef(INDEX, RESOURCE_ID)), any());
 
         ActionListener<Boolean> listener = mock(ActionListener.class);
         handler.hasPermission(RESOURCE_ID, TYPE, ACTION, listener);
@@ -304,10 +304,10 @@ public class ResourceAccessHandlerTests {
         when(loopDoc.getAccessLevelsForUser(user)).thenReturn(Collections.emptySet());
 
         doAnswer(inv -> {
-            ActionListener<ResourceSharing> l = inv.getArgument(2);
+            ActionListener<ResourceSharing> l = inv.getArgument(1);
             l.onResponse(resourceDoc);
             return null;
-        }).when(sharingIndexHandler).fetchSharingInfo(eq(INDEX), eq(RESOURCE_ID), any());
+        }).when(sharingIndexHandler).fetchSharingInfo(eq(new ResourceDocumentRef(INDEX, RESOURCE_ID)), any());
 
         doAnswer(inv -> {
             ActionListener<java.util.Map<String, ResourceSharing>> l = inv.getArgument(2);
@@ -337,8 +337,8 @@ public class ResourceAccessHandlerTests {
 
         verify(listener).onResponse(false);
         // Each record in the cycle is read once: the walk stops at the first one it is asked to consult twice
-        verify(sharingIndexHandler).fetchSharingInfo(eq(INDEX), eq("res-a"), any());
-        verify(sharingIndexHandler).fetchSharingInfo(eq(INDEX), eq("res-b"), any());
+        verify(sharingIndexHandler).fetchSharingInfo(eq(new ResourceDocumentRef(INDEX, "res-a")), any());
+        verify(sharingIndexHandler).fetchSharingInfo(eq(new ResourceDocumentRef(INDEX, "res-b")), any());
     }
 
     @Test
@@ -355,7 +355,7 @@ public class ResourceAccessHandlerTests {
 
         verify(listener).onResponse(false);
         // The record naming itself is read once, not again as its own parent
-        verify(sharingIndexHandler).fetchSharingInfo(eq(INDEX), eq(RESOURCE_ID), any());
+        verify(sharingIndexHandler).fetchSharingInfo(eq(new ResourceDocumentRef(INDEX, RESOURCE_ID)), any());
     }
 
     @Test
@@ -388,10 +388,10 @@ public class ResourceAccessHandlerTests {
 
     private void stubRecord(String resourceId, ResourceSharing record) {
         doAnswer(inv -> {
-            ActionListener<ResourceSharing> l = inv.getArgument(2);
+            ActionListener<ResourceSharing> l = inv.getArgument(1);
             l.onResponse(record);
             return null;
-        }).when(sharingIndexHandler).fetchSharingInfo(eq(INDEX), eq(resourceId), any());
+        }).when(sharingIndexHandler).fetchSharingInfo(eq(new ResourceDocumentRef(INDEX, resourceId)), any());
     }
 
     @Test
@@ -401,10 +401,10 @@ public class ResourceAccessHandlerTests {
         when(adminDNs.isAdmin(user)).thenReturn(false);
 
         doAnswer(inv -> {
-            ActionListener<ResourceSharing> l = inv.getArgument(2);
+            ActionListener<ResourceSharing> l = inv.getArgument(1);
             l.onResponse(null);
             return null;
-        }).when(sharingIndexHandler).fetchSharingInfo(eq(INDEX), eq(RESOURCE_ID), any());
+        }).when(sharingIndexHandler).fetchSharingInfo(eq(new ResourceDocumentRef(INDEX, RESOURCE_ID)), any());
 
         ActionListener<Boolean> listener = mock(ActionListener.class);
         handler.hasPermission(RESOURCE_ID, TYPE, ACTION, listener);
@@ -425,7 +425,7 @@ public class ResourceAccessHandlerTests {
         handler.hasPermission(List.of("res-1", "res-2"), TYPE, ACTION, listener);
 
         verify(listener).onResponse(true);
-        verify(sharingIndexHandler, never()).fetchSharingInfo(any(), any(), any());
+        verify(sharingIndexHandler, never()).fetchSharingInfo(any(), any());
     }
 
     @Test
@@ -500,7 +500,7 @@ public class ResourceAccessHandlerTests {
         handler.hasPermission(List.of(RESOURCE_ID, RESOURCE_ID), TYPE, ACTION, listener);
 
         verify(listener).onResponse(true);
-        verify(sharingIndexHandler).fetchSharingInfo(eq(INDEX), eq(RESOURCE_ID), any());
+        verify(sharingIndexHandler).fetchSharingInfo(eq(new ResourceDocumentRef(INDEX, RESOURCE_ID)), any());
         verify(sharingIndexHandler, never()).fetchSharingInfoForIds(any(), any(), any());
     }
 
@@ -510,7 +510,7 @@ public class ResourceAccessHandlerTests {
         handler.hasPermission(Collections.emptyList(), TYPE, ACTION, listener);
 
         verify(listener).onResponse(false);
-        verify(sharingIndexHandler, never()).fetchSharingInfo(any(), any(), any());
+        verify(sharingIndexHandler, never()).fetchSharingInfo(any(), any());
         verify(sharingIndexHandler, never()).fetchSharingInfoForIds(any(), any(), any());
     }
 
@@ -601,10 +601,10 @@ public class ResourceAccessHandlerTests {
         ResourceSharing doc = mock(ResourceSharing.class);
 
         doAnswer(inv -> {
-            ActionListener<ResourceSharing> l = inv.getArgument(2);
+            ActionListener<ResourceSharing> l = inv.getArgument(1);
             l.onResponse(doc);
             return null;
-        }).when(sharingIndexHandler).fetchSharingInfo(eq(INDEX), eq(RESOURCE_ID), any());
+        }).when(sharingIndexHandler).fetchSharingInfo(eq(new ResourceDocumentRef(INDEX, RESOURCE_ID)), any());
 
         ActionListener<ResourceSharing> listener = mock(ActionListener.class);
         handler.getSharingInfo(RESOURCE_ID, TYPE, listener);
