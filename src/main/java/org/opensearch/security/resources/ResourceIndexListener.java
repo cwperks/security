@@ -209,7 +209,8 @@ public class ResourceIndexListener implements IndexingOperationListener {
             return;
         }
 
-        this.resourceSharingIndexHandler.fetchSharingInfo(parentResourceIndex, parentId, ActionListener.wrap(parentSharing -> {
+        final ResourceDocumentRef parent = new ResourceDocumentRef(parentResourceIndex, parentId);
+        this.resourceSharingIndexHandler.fetchSharingInfo(parent, ActionListener.wrap(parentSharing -> {
             if (parentSharing == null) {
                 log.warn(
                     "Skipping resource-sharing entry creation for resource {} in index {}: no sharing record found for parent {} ({}).",

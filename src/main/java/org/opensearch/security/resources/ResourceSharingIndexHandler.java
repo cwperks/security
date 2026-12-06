@@ -418,7 +418,8 @@ public class ResourceSharingIndexHandler {
         ActionListener<Boolean> listener
     ) {
         ActionListener<Boolean> restoring = ActionListener.runBefore(listener, ctx::restore);
-        fetchSharingInfo(resourceIndex, resourceId, ActionListener.wrap(sharingInfo -> {
+        final ResourceDocumentRef resource = new ResourceDocumentRef(resourceIndex, resourceId);
+        fetchSharingInfo(resource, ActionListener.wrap(sharingInfo -> {
             if (sharingInfo == null) {
                 restoring.onResponse(false);
                 return;
@@ -604,7 +605,7 @@ public class ResourceSharingIndexHandler {
         );
 
         // Register both operations before starting the shared read, which restores the caller's context before notification.
-        fetchSharingInfoWithVersion(resourceIndex, resourceId, sharingRecordRead);
+        fetchSharingInfoWithVersion(new ResourceDocumentRef(resourceIndex, resourceId), sharingRecordRead);
     }
 
     /** Restores the principals allowed by the sharing record only when the resource document's set differs. */
@@ -1073,7 +1074,9 @@ public class ResourceSharingIndexHandler {
         }
     }
 
-    public void fetchSharingInfo(String resourceIndex, String resourceId, ActionListener<ResourceSharing> listener) {
+    void fetchSharingInfo(ResourceDocumentRef resource, ActionListener<ResourceSharing> listener) {
+        final String resourceIndex = resource.sourceIndex();
+        final String resourceId = resource.id();
         if (StringUtils.isBlank(resourceIndex) || StringUtils.isBlank(resourceId)) {
             listener.onFailure(new IllegalArgumentException("resourceIndex and resourceId must not be null or empty"));
             return;
@@ -1168,7 +1171,8 @@ public class ResourceSharingIndexHandler {
     ) {
         // Re-fetch on each attempt so a version conflict re-applies the mutation to the LATEST record (picking up any
         // concurrent workspace reconcile) rather than reverting to a stale snapshot.
-        fetchSharingInfoWithVersion(resourceIndex, resourceId, ActionListener.wrap(versioned -> {
+        final ResourceDocumentRef resource = new ResourceDocumentRef(resourceIndex, resourceId);
+        fetchSharingInfoWithVersion(resource, ActionListener.wrap(versioned -> {
             if (versioned == null) {
                 LOGGER.debug("No sharing record found for resource {}", resourceId);
                 listener.onResponse(null);
@@ -1241,7 +1245,9 @@ public class ResourceSharingIndexHandler {
      * Like {@link #fetchSharingInfo} but also captures the document's {@code _seq_no}/{@code _primary_term} for a
      * subsequent optimistic-concurrency write. Responds with {@code null} when no record exists.
      */
-    private void fetchSharingInfoWithVersion(String resourceIndex, String resourceId, ActionListener<VersionedResourceSharing> listener) {
+    private void fetchSharingInfoWithVersion(ResourceDocumentRef resource, ActionListener<VersionedResourceSharing> listener) {
+        final String resourceIndex = resource.sourceIndex();
+        final String resourceId = resource.id();
         if (StringUtils.isBlank(resourceIndex) || StringUtils.isBlank(resourceId)) {
             listener.onFailure(new IllegalArgumentException("resourceIndex and resourceId must not be null or empty"));
             return;
@@ -1314,7 +1320,8 @@ public class ResourceSharingIndexHandler {
     ) {
         // Re-fetch on each attempt so a version conflict re-applies the patch to the LATEST record (picking up any
         // concurrent workspace reconcile) rather than reverting to a stale snapshot.
-        fetchSharingInfoWithVersion(resourceIndex, resourceId, ActionListener.wrap(versioned -> {
+        final ResourceDocumentRef resource = new ResourceDocumentRef(resourceIndex, resourceId);
+        fetchSharingInfoWithVersion(resource, ActionListener.wrap(versioned -> {
             if (versioned == null) {
                 LOGGER.debug("No sharing record found for resource {}", resourceId);
                 listener.onResponse(null);
