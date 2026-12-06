@@ -422,6 +422,7 @@ public class SecurityFilter implements ActionFilter {
 
             final ResourceAccessEvaluator.AuthorizationTarget target = resourceAccessEvaluator.selectTarget(request);
             if (target != null) {
+                // Fetch sharing records asynchronously so index I/O does not block a transport thread.
                 resourceAccessEvaluator.evaluateAsync(target, action, ActionListener.wrap(evaluation -> {
                     final PrivilegesEvaluatorResponse response = evaluation.response();
                     final ResourceAccessEvaluator.AuthorizedResource resource = evaluation.resource();
@@ -444,6 +445,7 @@ public class SecurityFilter implements ActionFilter {
                         handleUnauthorized.accept(response);
                     }
                 }, listener::onFailure));
+                // Once resource authorization applies, its result is final; role permissions are not a fallback.
                 return;
             }
 

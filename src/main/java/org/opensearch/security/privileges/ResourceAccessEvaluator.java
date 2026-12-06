@@ -73,11 +73,13 @@ public class ResourceAccessEvaluator {
     }
 
     /**
-     * Returns the resource to authorize, or {@code null} to leave the request to regular authorization.
+     * Selects the resource the request names or the resolver that will find its governing resource.
+     * Returns {@code null} to leave the request to regular authorization.
      */
     public AuthorizationTarget selectTarget(ActionRequest request) {
         final boolean sharingEnabled = resourceSharingEnabledSetting.getDynamicSettingValue();
         final List<String> protectedTypes = protectedResourceTypesSetting.getDynamicSettingValue();
+        // Direct document reads and writes are index actions, even when they touch a plugin's resource index.
         if (!sharingEnabled || request instanceof GetRequest || request instanceof DocWriteRequest<?>) {
             return null;
         }
@@ -92,7 +94,7 @@ public class ResourceAccessEvaluator {
             return selectNamedResource(incoming, protectedTypes);
         }
 
-        // An operation governed by another resource may not name a resource of its own yet, such as on create.
+        // The governing resource determines eligibility. A create may not have its own ID or use a resource index.
         final String governingType = resolver.gatingResourceType();
         return protectedTypes.contains(governingType) ? new GoverningResource(incoming, resolver, governingType) : null;
     }
@@ -111,7 +113,8 @@ public class ResourceAccessEvaluator {
     }
 
     /**
-     * Checks that every resource in the selected target grants the action.
+     * Checks resource-sharing permissions rather than role permissions. Every named or resolved resource must grant
+     * the action. This does not replace any separate permission needed to create a resource.
      */
     public void evaluateAsync(AuthorizationTarget target, String action, ActionListener<Evaluation> listener) {
         log.debug("Evaluating resource access");
@@ -175,9 +178,8 @@ public class ResourceAccessEvaluator {
     }
 
     /**
-     * The outcome of an evaluation together with the resources it was decided on, which are not always the ones the request
-     * names: a gated request is decided on the resources its resolver named. The caller audits those rather than guessing
-     * from the request, which for a create names none at all.
+     * An authorization decision and the resource reference to audit. For a resolver-based check, audit the resolved
+     * resources. If resolution fails, audit the incoming reference so the denial still leaves a record.
      *
      * @param response the evaluation outcome
      * @param resource the resources whose sharing records decided it
