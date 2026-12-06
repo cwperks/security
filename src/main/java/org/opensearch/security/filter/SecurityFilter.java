@@ -420,9 +420,6 @@ public class SecurityFilter implements ActionFilter {
                 listener.onFailure(new OpenSearchSecurityException(err, RestStatus.FORBIDDEN));
             };
 
-            // NOTE: Since resource-access evaluation requires fetching documents from index, we make the call async otherwise it would
-            // require blocking transport threads leading to thread exhaustion and request timeouts
-            // We perform the rest of the evaluation as normal if the request is not for resource-access or if the feature is disabled
             final ResourceAccessEvaluator.AuthorizationTarget target = resourceAccessEvaluator.selectTarget(request);
             if (target != null) {
                 resourceAccessEvaluator.evaluateAsync(target, action, ActionListener.wrap(evaluation -> {
@@ -447,8 +444,6 @@ public class SecurityFilter implements ActionFilter {
                         handleUnauthorized.accept(response);
                     }
                 }, listener::onFailure));
-                // We early return here to skip calling rest of the evaluation as this is a resource-access request
-                // Chain will proceed inside the async ActionListener above, if allowed, else returns forbidden
                 return;
             }
 

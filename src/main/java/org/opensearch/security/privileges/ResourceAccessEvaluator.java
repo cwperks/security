@@ -68,101 +68,107 @@ public class ResourceAccessEvaluator {
         this.protectedResourceTypesSetting = protectedResourceTypesSetting;
     }
 
+    public boolean shouldEvaluate(ActionRequest request) {
+        return selectTarget(request) != null;
+    }
+
     /**
-     * Asynchronously evaluates access to resources (example, docs in an index).
-     * The permissions will be evaluated based on the access-level the resource is shared at rather than roles that the requesting user is mapped to.
-     * This allows for a standalone authorization flow for users requesting access to resource.
-     * <p>
-     * 0. Creating a resource requires "create" permissions that are checked outside this evaluator.
-     * 1. Owners and admin-certificate users will be granted access automatically.
-     * 2. Even if a user has access to all indices, they will not be able to access a resource that they are not the owner of and is not shared with them.
-     * 3. A user with no index permissions may not be able to create a resource, however, they can modify and delete a resource shared with them at full-access level.
-     *
-     * A request that carries several ids ({@link MultiResourceRequest}) is allowed only if the user holds the action on
-     * every one of them.
-     * <p>
-     * When the plugin has registered a {@link GatingResourceResolver} for the request's type, access is evaluated against
-     * the resources that resolver names rather than the ones the request names, and again every one of them must grant the
-     * action.
-     *
-     * @param target                          the authorization target selected by {@link #selectTarget}
-     * @param action                          the action being requested to be performed on the resource
-     * @param pResponseListener               the response listener which tells whether the action is allowed for user, or should the request be checked with another evaluator
+     * Returns the resource to authorize, or {@code null} to leave the request to regular authorization.
      */
-    public void evaluateAsync(final AuthorizationTarget target, final String action, final ActionListener<Evaluation> pResponseListener) {
+    public AuthorizationTarget selectTarget(ActionRequest request) {
+        final boolean sharingEnabled = resourceSharingEnabledSetting.getDynamicSettingValue();
+        final List<String> protectedTypes = protectedResourceTypesSetting.getDynamicSettingValue();
+        if (!sharingEnabled || request instanceof GetRequest || request instanceof DocWriteRequest<?>) {
+            return null;
+        }
+
+        final ResourceRequest resourceRequest = resourceRequest(request);
+        if (resourceRequest == null) {
+            return null;
+        }
+
+        final GatingResourceResolver resolver = resourcePluginInfo.gatingResolver(resourceRequest.type());
+        if (resolver != null) {
+            final String governingType = resolver.gatingResourceType();
+            return protectedTypes.contains(governingType) ? new GoverningResource(resourceRequest, resolver, governingType) : null;
+        }
+
+        return selectNamedResource(resourceRequest, protectedTypes);
+    }
+
+    private NamedResource selectNamedResource(ResourceRequest request, List<String> protectedTypes) {
+        if (request.ids().isEmpty()) {
+            log.debug("Request carries no resource id, request is of type {}", request.actionRequest().getClass().getName());
+            return null;
+        }
+        if (!resourcePluginInfo.getResourceIndicesForProtectedTypes().contains(request.index())) {
+            log.debug("Request index {} is not a protected resource index", request.index());
+            return null;
+        }
+
+        return protectedTypes.contains(request.type()) ? new NamedResource(request.reference()) : null;
+    }
+
+    /**
+     * Checks that every resource in the selected target grants the action.
+     */
+    public void evaluateAsync(AuthorizationTarget target, String action, ActionListener<Evaluation> listener) {
         log.debug("Evaluating resource access");
 
         switch (target) {
-            case DirectTarget direct -> checkPermission(direct.resource(), action, pResponseListener);
-            case ResolvedTarget resolved -> resolveThenCheck(resolved, action, pResponseListener);
+            case NamedResource named -> checkPermission(named.resource(), action, listener);
+            case GoverningResource governing -> resolveAndCheck(governing, action, listener);
         }
     }
 
-    /**
-     * Authorizes a request against the resources that govern it rather than the ones it names, by asking the plugin's
-     * resolver for them first. Every resolved id must grant the action, and a resolution that yields nothing, a blank id,
-     * or a failure denies the request. The caller's context is restored before the check, whatever context the resolver
-     * completes in.
-     * <p>
-     * What the resolver names is also what the audit trail records, since those are the resources whose sharing records
-     * decided the request. When nothing resolves there are none, so the request's own reference is recorded instead and the
-     * denial still leaves a trail.
-     *
-     * @param target            the request reference and its selected resolver
-     * @param action            the action being requested
-     * @param pResponseListener notified with the evaluation result
-     */
-    private void resolveThenCheck(final ResolvedTarget target, final String action, final ActionListener<Evaluation> pResponseListener) {
-        final ResourceRequest request = target.request();
-        final GatingResourceResolver resolver = target.resolver();
-        final String gatingType = target.gatingType();
-        // A resolver typically reads as the plugin; the check and the transport action after it must run as the caller
+    private void resolveAndCheck(GoverningResource target, String action, ActionListener<Evaluation> listener) {
         final Supplier<ThreadContext.StoredContext> callerContext = threadContext.newRestorableContext(true);
-        resolver.resolveGatingResourceIds(
-            request.request(),
-            new ContextPreservingActionListener<>(callerContext, ActionListener.wrap(gatingResourceIds -> {
-                // A blank id is an item whose governing resource is unknown, so it cannot be dropped
-                if (gatingResourceIds == null
-                    || gatingResourceIds.isEmpty()
-                    || gatingResourceIds.stream().anyMatch(Strings::isNullOrEmpty)) {
-                    log.debug(
-                        "No gating resource of type {} resolved for some item of request of type {}; action {} is not allowed",
-                        gatingType,
-                        request.type(),
-                        action
-                    );
-                    pResponseListener.onResponse(deniedForRequestItself(request, action));
-                    return;
-                }
-                final List<String> ids = gatingResourceIds.stream().distinct().toList();
-                checkPermission(
-                    new AuthorizedResource(gatingType, ids, resourcePluginInfo.indexByType(gatingType)),
-                    action,
-                    pResponseListener
-                );
-            }, e -> {
-                log.debug("Failed to resolve the gating resource for request of type {}: {}", request.type(), e.getMessage());
-                pResponseListener.onResponse(deniedForRequestItself(request, action));
-            }))
-        );
-    }
-
-    private static Evaluation deniedForRequestItself(final ResourceRequest request, final String action) {
-        return new Evaluation(PrivilegesEvaluatorResponse.insufficient(action), request.reference());
-    }
-
-    private void checkPermission(
-        final AuthorizedResource resource,
-        final String action,
-        final ActionListener<Evaluation> pResponseListener
-    ) {
-        resourceAccessHandler.hasPermission(resource.ids(), resource.type(), action, ActionListener.wrap(hasAccess -> {
-            if (hasAccess) {
-                pResponseListener.onResponse(new Evaluation(PrivilegesEvaluatorResponse.ok(), resource));
-            } else {
-                pResponseListener.onResponse(new Evaluation(PrivilegesEvaluatorResponse.insufficient(action), resource));
+        final ActionListener<Collection<String>> onResolution = ActionListener.wrap(
+            ids -> checkResolvedResources(target, ids, action, listener),
+            e -> {
+                log.debug("Failed to resolve the governing resource for request type {}: {}", target.request().type(), e.getMessage());
+                listener.onResponse(denied(action, target.request().reference()));
             }
-        }, e -> pResponseListener.onResponse(new Evaluation(PrivilegesEvaluatorResponse.insufficient(action), resource))));
+        );
+        target.resolver()
+            .resolveGatingResourceIds(target.request().actionRequest(), new ContextPreservingActionListener<>(callerContext, onResolution));
+    }
+
+    private void checkResolvedResources(
+        GoverningResource target,
+        Collection<String> resolvedIds,
+        String action,
+        ActionListener<Evaluation> listener
+    ) {
+        final String type = target.type();
+        // A missing resolved id means one item is still unauthorized; dropping it would check only the other items.
+        if (resolvedIds == null || resolvedIds.isEmpty() || resolvedIds.stream().anyMatch(Strings::isNullOrEmpty)) {
+            log.debug(
+                "No governing resource of type {} resolved for some item of request type {}; action {} is not allowed",
+                type,
+                target.request().type(),
+                action
+            );
+            listener.onResponse(denied(action, target.request().reference()));
+            return;
+        }
+
+        final AuthorizedResource governingResources = new AuthorizedResource(
+            type,
+            resolvedIds.stream().distinct().toList(),
+            resourcePluginInfo.indexByType(type)
+        );
+        checkPermission(governingResources, action, listener);
+    }
+
+    private static Evaluation denied(String action, AuthorizedResource auditResource) {
+        return new Evaluation(PrivilegesEvaluatorResponse.insufficient(action), auditResource);
+    }
+
+    private void checkPermission(AuthorizedResource resource, String action, ActionListener<Evaluation> listener) {
+        resourceAccessHandler.hasPermission(resource.ids(), resource.type(), action, ActionListener.wrap(hasAccess -> {
+            listener.onResponse(hasAccess ? new Evaluation(PrivilegesEvaluatorResponse.ok(), resource) : denied(action, resource));
+        }, e -> listener.onResponse(denied(action, resource))));
     }
 
     /**
@@ -186,81 +192,12 @@ public class ResourceAccessEvaluator {
     public record AuthorizedResource(String type, List<String> ids, String index) {
     }
 
-    public sealed interface AuthorizationTarget permits DirectTarget, ResolvedTarget {}
+    public sealed interface AuthorizationTarget permits NamedResource, GoverningResource {}
 
-    private record DirectTarget(AuthorizedResource resource) implements AuthorizationTarget {
+    private record NamedResource(AuthorizedResource resource) implements AuthorizationTarget {
     }
 
-    private record ResolvedTarget(ResourceRequest request, GatingResourceResolver resolver, String gatingType)
-        implements
-            AuthorizationTarget {
-    }
-
-    /**
-     * Checks whether request should be evaluated by this evaluator
-     * @param request the action request to be evaluated
-     * @return true if request should be evaluated, false otherwise
-     */
-    public boolean shouldEvaluate(ActionRequest request) {
-        return selectTarget(request) != null;
-    }
-
-    /**
-     * Selects where authorization starts: at the resource the request names, or at the resource a plugin must resolve.
-     * The selection carries the normalized ids or the chosen resolver into {@link #evaluateAsync}, so neither is
-     * looked up again.
-     *
-     * @param request the action request to be evaluated
-     * @return the authorization target, or null if this evaluator should not handle the request
-     */
-    public AuthorizationTarget selectTarget(ActionRequest request) {
-        boolean isResourceSharingFeatureEnabled = resourceSharingEnabledSetting.getDynamicSettingValue();
-        List<String> protectedTypes = protectedResourceTypesSetting.getDynamicSettingValue();
-
-        if (!isResourceSharingFeatureEnabled) return null;
-        /**
-         * Authorization notes:
-         *
-         * - Treat {@link GetRequest} and all {@link DocWriteRequest} types as standard *index actions*.
-         *   They should NOT be evaluated by {@code ResourceAccessEvaluator}.
-         *
-         * - {@code ResourceAccessEvaluator} is for higher-level transport actions that operate on a
-         *   single shareable resource. Those actions may perform plugin/system-level index operations
-         *   against the system (resource) index that stores resource metadata. Such accesses must be
-         *   evaluated by {@code SystemIndexAccessEvaluator}.
-         *
-         * - {@link DocWriteRequest} is the abstract base for write requests
-         *   ({@link IndexRequest}, {@link UpdateRequest}, {@link DeleteRequest}) and may appear as items
-         *   in a {@code _bulk} request.
-         */
-        if (request instanceof GetRequest) return null;
-        if (request instanceof DocWriteRequest<?>) return null;
-
-        final ResourceRequest resourceRequest = resourceRequest(request);
-        if (resourceRequest == null) return null;
-
-        // A request whose access is governed by another resource is evaluated while that resource's type is protected, and
-        // the resolver decides from there. This is checked before the ids below because such a request need not name a
-        // resource of its own: a create has nothing to name yet. Its own index is not a resource index either, so neither
-        // check that follows applies to it.
-        final GatingResourceResolver gatingResolver = resourcePluginInfo.gatingResolver(resourceRequest.type());
-        if (gatingResolver != null) {
-            final String gatingType = gatingResolver.gatingResourceType();
-            return protectedTypes.contains(gatingType) ? new ResolvedTarget(resourceRequest, gatingResolver, gatingType) : null;
-        }
-
-        if (resourceRequest.ids().isEmpty()) {
-            log.debug("Request carries no resource id, request is of type {}", request.getClass().getName());
-            return null;
-        }
-        // if requested index is not a resource sharing index, move on to the regular evaluator
-        if (!resourcePluginInfo.getResourceIndicesForProtectedTypes().contains(resourceRequest.index())) {
-            log.debug("Request index {} is not a protected resource index", resourceRequest.index());
-            return null;
-        }
-
-        // if a resource is not included in protected resource list, we do not perform resource-level authorization
-        return protectedTypes.contains(resourceRequest.type()) ? new DirectTarget(resourceRequest.reference()) : null;
+    private record GoverningResource(ResourceRequest request, GatingResourceResolver resolver, String type) implements AuthorizationTarget {
     }
 
     /**
@@ -268,13 +205,13 @@ public class ResourceAccessEvaluator {
      * {@link DocRequest}, which names one id, or {@link MultiResourceRequest}, which names several. Everything past this
      * point treats the two the same way, so neither interface has to pretend to be the other.
      *
-     * @param request the originating request, handed to a {@link GatingResourceResolver} so it can read whichever field
+     * @param actionRequest the originating request, handed to a {@link GatingResourceResolver} so it can read whichever field
      *                links to the resource that governs it; a gated request may name no resource of its own
      * @param index   the index holding the resources
      * @param type    the reported type, either a shareable resource type or a resolver dispatch key
      * @param ids     the ids the request names, if any
      */
-    public record ResourceRequest(ActionRequest request, String index, String type, List<String> ids) {
+    public record ResourceRequest(ActionRequest actionRequest, String index, String type, List<String> ids) {
         private AuthorizedResource reference() {
             return new AuthorizedResource(type, ids, index);
         }
