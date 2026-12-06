@@ -222,40 +222,27 @@ public class MultiGetResourceRequest extends ActionRequest implements MultiResou
 
 A blank id is dropped and the rest of the collection is still authorized, since a blank names no resource. A request left with no id at all is not evaluated and falls through to the regular privileges evaluator, as a blank `id()` does, so a request meaning "all resources" is still filtered by the plugin itself.
 
-When access to a request is governed by a resource the request does not name, and that resource is known only after a read, the plugin registers a `GatingResourceResolver` for the value its requests report as `type()`. The security plugin asks the resolver for the gating resource id and authorizes that resource instead; a resolution that yields nothing, or fails, denies the request. alerting's alert comments are the case: an index, update or delete carries an alert or comment id and the monitor that governs access is only known after reading it.
-
-```java
-public class AlertingCommentResolver implements GatingResourceResolver {
-
-    @Override
-    public String requestType() {
-        return "alerting-comment"; // the value the comment requests report as type()
-    }
-
-    @Override
-    public String gatingResourceType() {
-        return "monitor";
-    }
-
-    @Override
-    public void resolveGatingResourceIds(ActionRequest request, ActionListener<Collection<String>> listener) {
-        // read the alert as the plugin, then hand back the monitor id
-    }
-}
-```
+When a plugin action needs a lookup to identify the resource to authorize, register a `ResourceAuthorizationRule` for the transport action. For example, the sample plugin's get-by-name action resolves a resource name to an ID:
 
 ```java
 @Override
-public Set<GatingResourceResolver> getGatingResourceResolvers() {
-    return Set.of(new AlertingCommentResolver());
+public Set<ResourceAuthorizationRule<?>> getResourceAuthorizationRules() {
+    return Set.of(new ResourceAuthorizationRule<>(
+        GetResourceByNameAction.NAME,
+        GetResourceByNameRequest.class,
+        RESOURCE_TYPE,
+        SampleResourceByNameResolver::resolveByName
+    ));
 }
 ```
 
-Every resolved id must grant the action, which is what lets a request naming several resources be gated as a whole. Nothing resolved denies the request, and so does a blank among the resolved ids: unlike a blank among the request's own ids, it stands for an item whose governing resource is unknown.
+The plugin must register only its own actions. An action can have at most one rule, and the target must be a registered resource type. Resolution takes place only while that type is protected. The request need not implement `DocRequest` or report a synthetic `type()`. Direct document reads and writes remain index actions.
 
-The request type a resolver claims must be the plugin's own: not a registered resource type, since a request of a registered type is authorized against that type directly, and not `indices`, which is what `DocRequest.type()` reports for a request that declares nothing. Resolution is only performed while the gating type is protected. The request's own index need not be a resource index and it need not name a resource at all, which is what lets a create be gated by an existing parent; the resolver receives the request and reads whichever field carries the link.
+Every resolved ID must grant the action. Empty results, missing IDs, or failed resolution deny the request. The action must use the IDs that were authorized instead of resolving them again.
 
 The resolver is called while the request is being authorized, so it must not block, and the read should use the plugin's own client since the requesting user usually holds no permission on the index being read. The security plugin restores the caller's context when the resolver completes, so the access check and the transport action after it run as the caller whatever context the listener is invoked with.
+
+To migrate from `GatingResourceResolver`, register a rule with the transport action name and concrete request class, move the resolver body to the typed callback, and remove any `DocRequest.type()` override used only to dispatch to the old hook.
 
 ---
 
