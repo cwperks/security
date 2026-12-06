@@ -96,7 +96,7 @@ public class ResourceAccessEvaluator {
 
         // The governing resource determines eligibility. A create may not have its own ID or use a resource index.
         final String governingType = resolver.gatingResourceType();
-        return protectedTypes.contains(governingType) ? new GoverningResource(incoming, resolver, governingType) : null;
+        return protectedTypes.contains(governingType) ? new ResolverTarget(incoming, resolver, governingType) : null;
     }
 
     private NamedResource selectNamedResource(ResourceRequest request, List<String> protectedTypes) {
@@ -121,11 +121,11 @@ public class ResourceAccessEvaluator {
 
         switch (target) {
             case NamedResource named -> checkPermission(named.resource(), action, listener);
-            case GoverningResource governing -> resolveAndCheck(governing, action, listener);
+            case ResolverTarget unresolved -> resolveAndCheck(unresolved, action, listener);
         }
     }
 
-    private void resolveAndCheck(GoverningResource target, String action, ActionListener<Evaluation> listener) {
+    private void resolveAndCheck(ResolverTarget target, String action, ActionListener<Evaluation> listener) {
         // Resolution may run as the plugin, but the permission check and the action must run as the caller.
         final Supplier<ThreadContext.StoredContext> callerContext = threadContext.newRestorableContext(true);
         final ResourceRequest incoming = target.request();
@@ -141,7 +141,7 @@ public class ResourceAccessEvaluator {
     }
 
     private void checkResolvedResources(
-        GoverningResource target,
+        ResolverTarget target,
         Collection<String> resolvedIds,
         String action,
         ActionListener<Evaluation> listener
@@ -197,12 +197,12 @@ public class ResourceAccessEvaluator {
     public record AuthorizedResource(String type, List<String> ids, String index) {
     }
 
-    public sealed interface AuthorizationTarget permits NamedResource, GoverningResource {}
+    public sealed interface AuthorizationTarget permits NamedResource, ResolverTarget {}
 
     private record NamedResource(AuthorizedResource resource) implements AuthorizationTarget {
     }
 
-    private record GoverningResource(ResourceRequest request, GatingResourceResolver resolver, String governingType)
+    private record ResolverTarget(ResourceRequest request, GatingResourceResolver resolver, String governingType)
         implements
             AuthorizationTarget {
     }
