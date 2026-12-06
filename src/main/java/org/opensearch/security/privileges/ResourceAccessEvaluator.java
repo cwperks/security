@@ -85,20 +85,17 @@ public class ResourceAccessEvaluator {
      * the resources that resolver names rather than the ones the request names, and again every one of them must grant the
      * action.
      *
-     * @param request                         the index, type and ids the request names, from {@link #resourceRequest}
+     * @param target                          the authorization target selected by {@link #selectTarget}
      * @param action                          the action being requested to be performed on the resource
      * @param pResponseListener               the response listener which tells whether the action is allowed for user, or should the request be checked with another evaluator
      */
-    public void evaluateAsync(final ResourceRequest request, final String action, final ActionListener<Evaluation> pResponseListener) {
+    public void evaluateAsync(final AuthorizationTarget target, final String action, final ActionListener<Evaluation> pResponseListener) {
         log.debug("Evaluating resource access");
 
-        final GatingResourceResolver gatingResolver = resourcePluginInfo.gatingResolver(request.type());
-        if (gatingResolver != null) {
-            resolveThenCheck(request, action, gatingResolver, pResponseListener);
-            return;
+        switch (target) {
+            case DirectTarget direct -> checkPermission(direct.resource(), action, pResponseListener);
+            case ResolvedTarget resolved -> resolveThenCheck(resolved, action, pResponseListener);
         }
-
-        checkPermission(request.ids(), request.type(), request.index(), action, pResponseListener);
     }
 
     /**
@@ -111,20 +108,17 @@ public class ResourceAccessEvaluator {
      * decided the request. When nothing resolves there are none, so the request's own reference is recorded instead and the
      * denial still leaves a trail.
      *
-     * @param request           the request being authorized
+     * @param target            the request reference and its selected resolver
      * @param action            the action being requested
-     * @param gatingResolver    the resolver claiming this request type
      * @param pResponseListener notified with the evaluation result
      */
-    private void resolveThenCheck(
-        final ResourceRequest request,
-        final String action,
-        final GatingResourceResolver gatingResolver,
-        final ActionListener<Evaluation> pResponseListener
-    ) {
+    private void resolveThenCheck(final ResolvedTarget target, final String action, final ActionListener<Evaluation> pResponseListener) {
+        final ResourceRequest request = target.request();
+        final GatingResourceResolver resolver = target.resolver();
+        final String gatingType = target.gatingType();
         // A resolver typically reads as the plugin; the check and the transport action after it must run as the caller
         final Supplier<ThreadContext.StoredContext> callerContext = threadContext.newRestorableContext(true);
-        gatingResolver.resolveGatingResourceIds(
+        resolver.resolveGatingResourceIds(
             request.request(),
             new ContextPreservingActionListener<>(callerContext, ActionListener.wrap(gatingResourceIds -> {
                 // A blank id is an item whose governing resource is unknown, so it cannot be dropped
@@ -133,7 +127,7 @@ public class ResourceAccessEvaluator {
                     || gatingResourceIds.stream().anyMatch(Strings::isNullOrEmpty)) {
                     log.debug(
                         "No gating resource of type {} resolved for some item of request of type {}; action {} is not allowed",
-                        gatingResolver.gatingResourceType(),
+                        gatingType,
                         request.type(),
                         action
                     );
@@ -141,8 +135,11 @@ public class ResourceAccessEvaluator {
                     return;
                 }
                 final List<String> ids = gatingResourceIds.stream().distinct().toList();
-                final String gatingType = gatingResolver.gatingResourceType();
-                checkPermission(ids, gatingType, resourcePluginInfo.indexByType(gatingType), action, pResponseListener);
+                checkPermission(
+                    new AuthorizedResource(gatingType, ids, resourcePluginInfo.indexByType(gatingType)),
+                    action,
+                    pResponseListener
+                );
             }, e -> {
                 log.debug("Failed to resolve the gating resource for request of type {}: {}", request.type(), e.getMessage());
                 pResponseListener.onResponse(deniedForRequestItself(request, action));
@@ -151,21 +148,15 @@ public class ResourceAccessEvaluator {
     }
 
     private static Evaluation deniedForRequestItself(final ResourceRequest request, final String action) {
-        return new Evaluation(
-            PrivilegesEvaluatorResponse.insufficient(action),
-            new AuthorizedResource(request.type(), request.ids(), request.index())
-        );
+        return new Evaluation(PrivilegesEvaluatorResponse.insufficient(action), request.reference());
     }
 
     private void checkPermission(
-        final List<String> resourceIds,
-        final String resourceType,
-        final String resourceIndex,
+        final AuthorizedResource resource,
         final String action,
         final ActionListener<Evaluation> pResponseListener
     ) {
-        final AuthorizedResource resource = new AuthorizedResource(resourceType, resourceIds, resourceIndex);
-        resourceAccessHandler.hasPermission(resourceIds, resourceType, action, ActionListener.wrap(hasAccess -> {
+        resourceAccessHandler.hasPermission(resource.ids(), resource.type(), action, ActionListener.wrap(hasAccess -> {
             if (hasAccess) {
                 pResponseListener.onResponse(new Evaluation(PrivilegesEvaluatorResponse.ok(), resource));
             } else {
@@ -195,24 +186,34 @@ public class ResourceAccessEvaluator {
     public record AuthorizedResource(String type, List<String> ids, String index) {
     }
 
+    public sealed interface AuthorizationTarget permits DirectTarget, ResolvedTarget {}
+
+    private record DirectTarget(AuthorizedResource resource) implements AuthorizationTarget {
+    }
+
+    private record ResolvedTarget(ResourceRequest request, GatingResourceResolver resolver, String gatingType)
+        implements
+            AuthorizationTarget {
+    }
+
     /**
      * Checks whether request should be evaluated by this evaluator
      * @param request the action request to be evaluated
      * @return true if request should be evaluated, false otherwise
      */
     public boolean shouldEvaluate(ActionRequest request) {
-        return evaluableResourceRequest(request) != null;
+        return selectTarget(request) != null;
     }
 
     /**
-     * The resources a request names, if this evaluator is the one to authorize it. Normalizing and gating in a single
-     * call means the caller does not rebuild the view afterwards: a request whose {@code ids()} is not a stable snapshot
-     * would otherwise be free to pass the checks here and present something else to {@link #evaluateAsync}.
+     * Selects where authorization starts: at the resource the request names, or at the resource a plugin must resolve.
+     * The selection carries the normalized ids or the chosen resolver into {@link #evaluateAsync}, so neither is
+     * looked up again.
      *
      * @param request the action request to be evaluated
-     * @return the index, type and ids to authorize, or null if this evaluator should not handle the request
+     * @return the authorization target, or null if this evaluator should not handle the request
      */
-    public ResourceRequest evaluableResourceRequest(ActionRequest request) {
+    public AuthorizationTarget selectTarget(ActionRequest request) {
         boolean isResourceSharingFeatureEnabled = resourceSharingEnabledSetting.getDynamicSettingValue();
         List<String> protectedTypes = protectedResourceTypesSetting.getDynamicSettingValue();
 
@@ -244,7 +245,8 @@ public class ResourceAccessEvaluator {
         // check that follows applies to it.
         final GatingResourceResolver gatingResolver = resourcePluginInfo.gatingResolver(resourceRequest.type());
         if (gatingResolver != null) {
-            return protectedTypes.contains(gatingResolver.gatingResourceType()) ? resourceRequest : null;
+            final String gatingType = gatingResolver.gatingResourceType();
+            return protectedTypes.contains(gatingType) ? new ResolvedTarget(resourceRequest, gatingResolver, gatingType) : null;
         }
 
         if (resourceRequest.ids().isEmpty()) {
@@ -258,7 +260,7 @@ public class ResourceAccessEvaluator {
         }
 
         // if a resource is not included in protected resource list, we do not perform resource-level authorization
-        return protectedTypes.contains(resourceRequest.type()) ? resourceRequest : null;
+        return protectedTypes.contains(resourceRequest.type()) ? new DirectTarget(resourceRequest.reference()) : null;
     }
 
     /**
@@ -269,10 +271,13 @@ public class ResourceAccessEvaluator {
      * @param request the originating request, handed to a {@link GatingResourceResolver} so it can read whichever field
      *                links to the resource that governs it; a gated request may name no resource of its own
      * @param index   the index holding the resources
-     * @param type    the shareable resource type of every id
-     * @param ids     the ids the request names, each authorized in its own right
+     * @param type    the reported type, either a shareable resource type or a resolver dispatch key
+     * @param ids     the ids the request names, if any
      */
     public record ResourceRequest(ActionRequest request, String index, String type, List<String> ids) {
+        private AuthorizedResource reference() {
+            return new AuthorizedResource(type, ids, index);
+        }
     }
 
     /**

@@ -39,7 +39,7 @@ import org.mockito.junit.MockitoJUnitRunner;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.equalTo;
-import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.notNullValue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -135,23 +135,15 @@ public class ResourceAccessEvaluatorTest {
 
     private void assertEvaluateAsync(boolean hasPermission, boolean expectedAllowed) {
         stubAuthenticatedUser();
-        IndexRequest req = new IndexRequest(IDX).id("anyId");
+        MultiIdRequest req = new MultiIdRequest(List.of("anyId"));
 
-        // TODO check to see if type can be something other than indices
         doAnswer(inv -> {
             ActionListener<Boolean> listener = inv.getArgument(3);
             listener.onResponse(hasPermission);
             return null;
-        }).when(resourceAccessHandler).hasPermission(eq(List.of("anyId")), eq("indices"), eq("read"), any());
+        }).when(resourceAccessHandler).hasPermission(eq(List.of("anyId")), eq(TYPE), eq("read"), any());
 
-        ActionListener<ResourceAccessEvaluator.Evaluation> callback = mock(ActionListener.class);
-
-        evaluator.evaluateAsync(ResourceAccessEvaluator.resourceRequest(req), "read", callback);
-
-        ArgumentCaptor<ResourceAccessEvaluator.Evaluation> captor = ArgumentCaptor.forClass(ResourceAccessEvaluator.Evaluation.class);
-        verify(callback).onResponse(captor.capture());
-
-        ResourceAccessEvaluator.Evaluation out = captor.getValue();
+        ResourceAccessEvaluator.Evaluation out = evaluate(selectDirectTarget(req));
         assertThat(out.response().isAllowed(), equalTo(expectedAllowed));
         // an ordinary request is audited against the resource it names
         assertThat(out.resource().ids(), equalTo(List.of("anyId")));
@@ -179,12 +171,7 @@ public class ResourceAccessEvaluatorTest {
             return null;
         }).when(resourceAccessHandler).hasPermission(eq(List.of("id-1", "id-2")), eq(TYPE), eq("read"), any());
 
-        ActionListener<ResourceAccessEvaluator.Evaluation> callback = mock(ActionListener.class);
-        evaluator.evaluateAsync(ResourceAccessEvaluator.resourceRequest(req), "read", callback);
-
-        ArgumentCaptor<ResourceAccessEvaluator.Evaluation> captor = ArgumentCaptor.forClass(ResourceAccessEvaluator.Evaluation.class);
-        verify(callback).onResponse(captor.capture());
-        assertThat(captor.getValue().response().isAllowed(), equalTo(true));
+        assertThat(evaluate(selectDirectTarget(req)).response().isAllowed(), equalTo(true));
     }
 
     @Test
@@ -198,12 +185,7 @@ public class ResourceAccessEvaluatorTest {
             return null;
         }).when(resourceAccessHandler).hasPermission(eq(List.of("id-1", "id-2")), eq(TYPE), eq("read"), any());
 
-        ActionListener<ResourceAccessEvaluator.Evaluation> callback = mock(ActionListener.class);
-        evaluator.evaluateAsync(ResourceAccessEvaluator.resourceRequest(req), "read", callback);
-
-        ArgumentCaptor<ResourceAccessEvaluator.Evaluation> captor = ArgumentCaptor.forClass(ResourceAccessEvaluator.Evaluation.class);
-        verify(callback).onResponse(captor.capture());
-        assertThat(captor.getValue().response().isAllowed(), equalTo(false));
+        assertThat(evaluate(selectDirectTarget(req)).response().isAllowed(), equalTo(false));
     }
 
     /**
@@ -221,12 +203,7 @@ public class ResourceAccessEvaluatorTest {
             return null;
         }).when(resourceAccessHandler).hasPermission(eq(List.of("id-1", "id-2")), eq(TYPE), eq("read"), any());
 
-        ActionListener<ResourceAccessEvaluator.Evaluation> callback = mock(ActionListener.class);
-        evaluator.evaluateAsync(ResourceAccessEvaluator.resourceRequest(req), "read", callback);
-
-        ArgumentCaptor<ResourceAccessEvaluator.Evaluation> captor = ArgumentCaptor.forClass(ResourceAccessEvaluator.Evaluation.class);
-        verify(callback).onResponse(captor.capture());
-        assertThat(captor.getValue().response().isAllowed(), equalTo(false));
+        assertThat(evaluate(selectDirectTarget(req)).response().isAllowed(), equalTo(false));
     }
 
     @Test
@@ -269,13 +246,19 @@ public class ResourceAccessEvaluatorTest {
     }
 
     private boolean shouldEvaluate(ActionRequest request) {
-        return evaluableResourceRequest(request) != null;
+        enableResourceSharingFor(TYPE);
+        return evaluator.shouldEvaluate(request);
     }
 
-    private ResourceAccessEvaluator.ResourceRequest evaluableResourceRequest(ActionRequest request) {
+    private void enableResourceSharingFor(String type) {
         when(resourceSharingEnabledSetting.getDynamicSettingValue()).thenReturn(true);
-        when(protectedResourceTypesSetting.getDynamicSettingValue()).thenReturn(List.of(TYPE));
-        return evaluator.evaluableResourceRequest(request);
+        when(protectedResourceTypesSetting.getDynamicSettingValue()).thenReturn(List.of(type));
+    }
+
+    private ResourceAccessEvaluator.AuthorizationTarget selectDirectTarget(ActionRequest request) {
+        enableResourceSharingFor(TYPE);
+        when(resourcePluginInfo.getResourceIndicesForProtectedTypes()).thenReturn(Set.of(IDX));
+        return evaluator.selectTarget(request);
     }
 
     @Test
@@ -296,12 +279,15 @@ public class ResourceAccessEvaluatorTest {
      */
     @Test
     public void testShouldEvaluate_multiIdRequestWithBlankIdStillGatesTheRealId() {
-        when(resourcePluginInfo.getResourceIndicesForProtectedTypes()).thenReturn(Set.of(IDX));
+        doAnswer(inv -> {
+            ActionListener<Boolean> listener = inv.getArgument(3);
+            listener.onResponse(true);
+            return null;
+        }).when(resourceAccessHandler).hasPermission(eq(List.of("id-1")), eq(TYPE), eq("read"), any());
 
-        ResourceAccessEvaluator.ResourceRequest request = evaluableResourceRequest(new MultiIdRequest(Arrays.asList("id-1", "")));
-
-        assertThat(request, not(equalTo(null)));
-        assertThat(request.ids(), equalTo(List.of("id-1")));
+        ResourceAccessEvaluator.Evaluation evaluation = evaluate(selectDirectTarget(new MultiIdRequest(Arrays.asList("id-1", ""))));
+        assertThat(evaluation.response().isAllowed(), equalTo(true));
+        assertThat(evaluation.resource().ids(), equalTo(List.of("id-1")));
     }
 
     /**
@@ -351,6 +337,7 @@ public class ResourceAccessEvaluatorTest {
         assertThat(evaluation.resource().type(), equalTo(GATING_TYPE));
         assertThat(evaluation.resource().ids(), equalTo(List.of(GATING_ID)));
         assertThat(evaluation.resource().index(), equalTo(GATING_INDEX));
+        verify(resourcePluginInfo).gatingResolver(REQUEST_TYPE);
     }
 
     @Test
@@ -485,12 +472,19 @@ public class ResourceAccessEvaluatorTest {
     }
 
     private ResourceAccessEvaluator.Evaluation assertGatedEvaluation(boolean expectedAllowed) {
+        enableResourceSharingFor(GATING_TYPE);
+        ResourceAccessEvaluator.Evaluation evaluation = evaluate(evaluator.selectTarget(new GatedRequest()));
+        assertThat(evaluation.response().isAllowed(), equalTo(expectedAllowed));
+        return evaluation;
+    }
+
+    private ResourceAccessEvaluator.Evaluation evaluate(ResourceAccessEvaluator.AuthorizationTarget target) {
+        assertThat(target, notNullValue());
         ActionListener<ResourceAccessEvaluator.Evaluation> callback = mock(ActionListener.class);
-        evaluator.evaluateAsync(ResourceAccessEvaluator.resourceRequest(new GatedRequest()), "read", callback);
+        evaluator.evaluateAsync(target, "read", callback);
 
         ArgumentCaptor<ResourceAccessEvaluator.Evaluation> captor = ArgumentCaptor.forClass(ResourceAccessEvaluator.Evaluation.class);
         verify(callback).onResponse(captor.capture());
-        assertThat(captor.getValue().response().isAllowed(), equalTo(expectedAllowed));
         return captor.getValue();
     }
 
