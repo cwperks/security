@@ -427,9 +427,9 @@ public class SecurityFilter implements ActionFilter {
             // null when it is not the one to authorize this request. The verdict covers the request as a whole, and is
             // recorded against the resources it was decided on, which for a gated request are the ones its resolver named
             // rather than the ones the request reports.
-            final ResourceAccessEvaluator.ResourceRequest resourceRequest = resourceAccessEvaluator.evaluableResourceRequest(request);
-            if (resourceRequest != null) {
-                resourceAccessEvaluator.evaluateAsync(resourceRequest, action, ActionListener.wrap(evaluation -> {
+            final ResourceAccessEvaluator.AuthorizationTarget target = resourceAccessEvaluator.selectTarget(action, request);
+            if (target != null) {
+                resourceAccessEvaluator.evaluateAsync(target, action, ActionListener.wrap(evaluation -> {
                     final PrivilegesEvaluatorResponse response = evaluation.response();
                     final ResourceAccessEvaluator.AuthorizedResource resource = evaluation.resource();
                     if (handlePermissionCheckRequest(listener, response, action)) {

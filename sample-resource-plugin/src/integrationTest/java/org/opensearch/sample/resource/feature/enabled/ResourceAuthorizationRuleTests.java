@@ -32,7 +32,7 @@ import static org.opensearch.test.framework.TestSecurityConfig.User.USER_ADMIN;
 
 /**
  * Tests a request whose access is governed by a resource it does not name. The sample plugin registers a
- * {@code GatingResourceResolver} for requests that address a resource by name: the id is known only after a lookup, which
+ * {@code ResourceAuthorizationRule} for requests that address a resource by name: the id is known only after a lookup, which
  * the framework performs before the transport action runs.
  * <p>
  * The requesting user holds no cluster or index permission at all, so an allowed request can only have been allowed by
@@ -40,7 +40,7 @@ import static org.opensearch.test.framework.TestSecurityConfig.User.USER_ADMIN;
  */
 @RunWith(RandomizedRunner.class)
 @ThreadLeakScope(ThreadLeakScope.Scope.NONE)
-public class GatingResourceResolverTests {
+public class ResourceAuthorizationRuleTests {
 
     @ClassRule
     public static LocalCluster cluster = newCluster(true, true);

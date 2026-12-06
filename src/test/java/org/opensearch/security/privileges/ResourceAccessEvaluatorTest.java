@@ -28,8 +28,8 @@ import org.opensearch.core.action.ActionListener;
 import org.opensearch.security.resources.ResourceAccessHandler;
 import org.opensearch.security.resources.ResourcePluginInfo;
 import org.opensearch.security.setting.OpensearchDynamicSetting;
-import org.opensearch.security.spi.resources.GatingResourceResolver;
 import org.opensearch.security.spi.resources.MultiResourceRequest;
+import org.opensearch.security.spi.resources.ResourceAuthorizationRule;
 import org.opensearch.security.support.ConfigConstants;
 import org.opensearch.security.user.User;
 
@@ -45,6 +45,7 @@ import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -135,18 +136,17 @@ public class ResourceAccessEvaluatorTest {
 
     private void assertEvaluateAsync(boolean hasPermission, boolean expectedAllowed) {
         stubAuthenticatedUser();
-        IndexRequest req = new IndexRequest(IDX).id("anyId");
+        MultiIdRequest req = new MultiIdRequest(List.of("anyId"));
 
-        // TODO check to see if type can be something other than indices
         doAnswer(inv -> {
             ActionListener<Boolean> listener = inv.getArgument(3);
             listener.onResponse(hasPermission);
             return null;
-        }).when(resourceAccessHandler).hasPermission(eq(List.of("anyId")), eq("indices"), eq("read"), any());
+        }).when(resourceAccessHandler).hasPermission(eq(List.of("anyId")), eq(TYPE), eq("read"), any());
 
         ActionListener<ResourceAccessEvaluator.Evaluation> callback = mock(ActionListener.class);
 
-        evaluator.evaluateAsync(ResourceAccessEvaluator.resourceRequest(req), "read", callback);
+        evaluator.evaluateAsync(selectDirectTarget(req), "read", callback);
 
         ArgumentCaptor<ResourceAccessEvaluator.Evaluation> captor = ArgumentCaptor.forClass(ResourceAccessEvaluator.Evaluation.class);
         verify(callback).onResponse(captor.capture());
@@ -180,7 +180,7 @@ public class ResourceAccessEvaluatorTest {
         }).when(resourceAccessHandler).hasPermission(eq(List.of("id-1", "id-2")), eq(TYPE), eq("read"), any());
 
         ActionListener<ResourceAccessEvaluator.Evaluation> callback = mock(ActionListener.class);
-        evaluator.evaluateAsync(ResourceAccessEvaluator.resourceRequest(req), "read", callback);
+        evaluator.evaluateAsync(selectDirectTarget(req), "read", callback);
 
         ArgumentCaptor<ResourceAccessEvaluator.Evaluation> captor = ArgumentCaptor.forClass(ResourceAccessEvaluator.Evaluation.class);
         verify(callback).onResponse(captor.capture());
@@ -199,7 +199,7 @@ public class ResourceAccessEvaluatorTest {
         }).when(resourceAccessHandler).hasPermission(eq(List.of("id-1", "id-2")), eq(TYPE), eq("read"), any());
 
         ActionListener<ResourceAccessEvaluator.Evaluation> callback = mock(ActionListener.class);
-        evaluator.evaluateAsync(ResourceAccessEvaluator.resourceRequest(req), "read", callback);
+        evaluator.evaluateAsync(selectDirectTarget(req), "read", callback);
 
         ArgumentCaptor<ResourceAccessEvaluator.Evaluation> captor = ArgumentCaptor.forClass(ResourceAccessEvaluator.Evaluation.class);
         verify(callback).onResponse(captor.capture());
@@ -222,7 +222,7 @@ public class ResourceAccessEvaluatorTest {
         }).when(resourceAccessHandler).hasPermission(eq(List.of("id-1", "id-2")), eq(TYPE), eq("read"), any());
 
         ActionListener<ResourceAccessEvaluator.Evaluation> callback = mock(ActionListener.class);
-        evaluator.evaluateAsync(ResourceAccessEvaluator.resourceRequest(req), "read", callback);
+        evaluator.evaluateAsync(selectDirectTarget(req), "read", callback);
 
         ArgumentCaptor<ResourceAccessEvaluator.Evaluation> captor = ArgumentCaptor.forClass(ResourceAccessEvaluator.Evaluation.class);
         verify(callback).onResponse(captor.capture());
@@ -272,10 +272,15 @@ public class ResourceAccessEvaluatorTest {
         return evaluableResourceRequest(request) != null;
     }
 
-    private ResourceAccessEvaluator.ResourceRequest evaluableResourceRequest(ActionRequest request) {
+    private ResourceAccessEvaluator.AuthorizationTarget evaluableResourceRequest(ActionRequest request) {
         when(resourceSharingEnabledSetting.getDynamicSettingValue()).thenReturn(true);
         when(protectedResourceTypesSetting.getDynamicSettingValue()).thenReturn(List.of(TYPE));
-        return evaluator.evaluableResourceRequest(request);
+        return evaluator.selectTarget("read", request);
+    }
+
+    private ResourceAccessEvaluator.AuthorizationTarget selectDirectTarget(ActionRequest request) {
+        when(resourcePluginInfo.getResourceIndicesForProtectedTypes()).thenReturn(Set.of(IDX));
+        return evaluableResourceRequest(request);
     }
 
     @Test
@@ -298,10 +303,11 @@ public class ResourceAccessEvaluatorTest {
     public void testShouldEvaluate_multiIdRequestWithBlankIdStillGatesTheRealId() {
         when(resourcePluginInfo.getResourceIndicesForProtectedTypes()).thenReturn(Set.of(IDX));
 
-        ResourceAccessEvaluator.ResourceRequest request = evaluableResourceRequest(new MultiIdRequest(Arrays.asList("id-1", "")));
+        ResourceAccessEvaluator.AuthorizationTarget target = evaluableResourceRequest(new MultiIdRequest(Arrays.asList("id-1", "")));
 
-        assertThat(request, not(equalTo(null)));
-        assertThat(request.ids(), equalTo(List.of("id-1")));
+        assertThat(target, not(equalTo(null)));
+        evaluator.evaluateAsync(target, "read", mock(ActionListener.class));
+        verify(resourceAccessHandler).hasPermission(eq(List.of("id-1")), eq(TYPE), eq("read"), any());
     }
 
     /**
@@ -325,6 +331,7 @@ public class ResourceAccessEvaluatorTest {
     }
 
     private static final String REQUEST_TYPE = "alerting-comment";
+    private static final String RESOLVED_ACTION = "cluster:admin/example/comment";
     private static final String GATING_TYPE = "monitor";
     private static final String GATING_ID = "monitor-1";
     private static final String GATING_INDEX = ".alerting-config";
@@ -337,14 +344,14 @@ public class ResourceAccessEvaluatorTest {
     @Test
     public void testEvaluateAsync_gatedRequest_authorizesAndAuditsTheResolvedResource() {
         stubAuthenticatedUser();
-        when(resourcePluginInfo.gatingResolver(REQUEST_TYPE)).thenReturn(resolverReturning(List.of(GATING_ID), null));
+        doReturn(resolverReturning(List.of(GATING_ID), null)).when(resourcePluginInfo).authorizationRule(RESOLVED_ACTION);
         when(resourcePluginInfo.indexByType(GATING_TYPE)).thenReturn(GATING_INDEX);
 
         doAnswer(inv -> {
             ActionListener<Boolean> listener = inv.getArgument(3);
             listener.onResponse(true);
             return null;
-        }).when(resourceAccessHandler).hasPermission(eq(List.of(GATING_ID)), eq(GATING_TYPE), eq("read"), any());
+        }).when(resourceAccessHandler).hasPermission(eq(List.of(GATING_ID)), eq(GATING_TYPE), eq(RESOLVED_ACTION), any());
 
         ResourceAccessEvaluator.Evaluation evaluation = assertGatedEvaluation(true);
 
@@ -356,14 +363,14 @@ public class ResourceAccessEvaluatorTest {
     @Test
     public void testEvaluateAsync_gatedRequest_deniedWhenTheResolvedResourceDoesNotGrantTheAction() {
         stubAuthenticatedUser();
-        when(resourcePluginInfo.gatingResolver(REQUEST_TYPE)).thenReturn(resolverReturning(List.of(GATING_ID), null));
+        doReturn(resolverReturning(List.of(GATING_ID), null)).when(resourcePluginInfo).authorizationRule(RESOLVED_ACTION);
         when(resourcePluginInfo.indexByType(GATING_TYPE)).thenReturn(GATING_INDEX);
 
         doAnswer(inv -> {
             ActionListener<Boolean> listener = inv.getArgument(3);
             listener.onResponse(false);
             return null;
-        }).when(resourceAccessHandler).hasPermission(eq(List.of(GATING_ID)), eq(GATING_TYPE), eq("read"), any());
+        }).when(resourceAccessHandler).hasPermission(eq(List.of(GATING_ID)), eq(GATING_TYPE), eq(RESOLVED_ACTION), any());
 
         assertGatedEvaluation(false);
     }
@@ -374,14 +381,14 @@ public class ResourceAccessEvaluatorTest {
     @Test
     public void testEvaluateAsync_gatedRequest_authorizesEveryResolvedId() {
         stubAuthenticatedUser();
-        when(resourcePluginInfo.gatingResolver(REQUEST_TYPE)).thenReturn(resolverReturning(List.of("monitor-1", "monitor-2"), null));
+        doReturn(resolverReturning(List.of("monitor-1", "monitor-2"), null)).when(resourcePluginInfo).authorizationRule(RESOLVED_ACTION);
         when(resourcePluginInfo.indexByType(GATING_TYPE)).thenReturn(GATING_INDEX);
 
         doAnswer(inv -> {
             ActionListener<Boolean> listener = inv.getArgument(3);
             listener.onResponse(false);
             return null;
-        }).when(resourceAccessHandler).hasPermission(eq(List.of("monitor-1", "monitor-2")), eq(GATING_TYPE), eq("read"), any());
+        }).when(resourceAccessHandler).hasPermission(eq(List.of("monitor-1", "monitor-2")), eq(GATING_TYPE), eq(RESOLVED_ACTION), any());
 
         assertGatedEvaluation(false);
     }
@@ -392,7 +399,7 @@ public class ResourceAccessEvaluatorTest {
      */
     @Test
     public void testEvaluateAsync_gatedRequest_auditsTheRequestWhenNothingResolves() {
-        when(resourcePluginInfo.gatingResolver(REQUEST_TYPE)).thenReturn(resolverReturning(List.of(), null));
+        doReturn(resolverReturning(List.of(), null)).when(resourcePluginInfo).authorizationRule(RESOLVED_ACTION);
 
         ResourceAccessEvaluator.Evaluation evaluation = assertGatedEvaluation(false);
 
@@ -407,7 +414,7 @@ public class ResourceAccessEvaluatorTest {
      */
     @Test
     public void testEvaluateAsync_gatedRequest_deniedWhenAnyResolvedIdIsBlank() {
-        when(resourcePluginInfo.gatingResolver(REQUEST_TYPE)).thenReturn(resolverReturning(Arrays.asList("monitor-1", null), null));
+        doReturn(resolverReturning(Arrays.asList("monitor-1", null), null)).when(resourcePluginInfo).authorizationRule(RESOLVED_ACTION);
 
         assertGatedEvaluation(false);
         verify(resourceAccessHandler, never()).hasPermission(anyCollection(), anyString(), anyString(), any());
@@ -420,24 +427,11 @@ public class ResourceAccessEvaluatorTest {
     @Test
     public void testEvaluateAsync_gatedRequest_restoresTheCallerContextAfterResolution() {
         threadContext.putTransient(CALLER_TRANSIENT, "caller");
-        when(resourcePluginInfo.gatingResolver(REQUEST_TYPE)).thenReturn(new GatingResourceResolver() {
-            @Override
-            public String requestType() {
-                return REQUEST_TYPE;
+        doReturn(new ResourceAuthorizationRule<>(RESOLVED_ACTION, GatedRequest.class, GATING_TYPE, (request, listener) -> {
+            try (ThreadContext.StoredContext ignored = threadContext.stashContext()) {
+                listener.onResponse(List.of(GATING_ID));
             }
-
-            @Override
-            public String gatingResourceType() {
-                return GATING_TYPE;
-            }
-
-            @Override
-            public void resolveGatingResourceIds(ActionRequest request, ActionListener<Collection<String>> listener) {
-                try (ThreadContext.StoredContext ignored = threadContext.stashContext()) {
-                    listener.onResponse(List.of(GATING_ID));
-                }
-            }
-        });
+        })).when(resourcePluginInfo).authorizationRule(RESOLVED_ACTION);
         when(resourcePluginInfo.indexByType(GATING_TYPE)).thenReturn(GATING_INDEX);
         AtomicReference<Object> seenByCheck = new AtomicReference<>();
         doAnswer(inv -> {
@@ -445,7 +439,7 @@ public class ResourceAccessEvaluatorTest {
             ActionListener<Boolean> listener = inv.getArgument(3);
             listener.onResponse(true);
             return null;
-        }).when(resourceAccessHandler).hasPermission(eq(List.of(GATING_ID)), eq(GATING_TYPE), eq("read"), any());
+        }).when(resourceAccessHandler).hasPermission(eq(List.of(GATING_ID)), eq(GATING_TYPE), eq(RESOLVED_ACTION), any());
 
         assertGatedEvaluation(true);
         assertThat(seenByCheck.get(), equalTo("caller"));
@@ -453,7 +447,7 @@ public class ResourceAccessEvaluatorTest {
 
     @Test
     public void testEvaluateAsync_gatedRequest_deniedWhenResolutionFails() {
-        when(resourcePluginInfo.gatingResolver(REQUEST_TYPE)).thenReturn(resolverReturning(null, new RuntimeException("boom")));
+        doReturn(resolverReturning(null, new RuntimeException("boom"))).when(resourcePluginInfo).authorizationRule(RESOLVED_ACTION);
 
         assertGatedEvaluation(false);
         verify(resourceAccessHandler, never()).hasPermission(anyCollection(), anyString(), anyString(), any());
@@ -468,25 +462,53 @@ public class ResourceAccessEvaluatorTest {
     public void testShouldEvaluate_gatedRequestReportingNoId() {
         when(resourceSharingEnabledSetting.getDynamicSettingValue()).thenReturn(true);
         when(protectedResourceTypesSetting.getDynamicSettingValue()).thenReturn(List.of(GATING_TYPE));
-        when(resourcePluginInfo.gatingResolver(REQUEST_TYPE)).thenReturn(resolverReturning(List.of(GATING_ID), null));
+        doReturn(resolverReturning(List.of(GATING_ID), null)).when(resourcePluginInfo).authorizationRule(RESOLVED_ACTION);
 
         GatedRequest request = new GatedRequest();
         assertThat(request.id(), equalTo(null));
-        assertThat(evaluator.shouldEvaluate(request), equalTo(true));
+        assertThat(evaluator.selectTarget(RESOLVED_ACTION, request), not(equalTo(null)));
+        assertThat(evaluator.selectTarget("cluster:admin/example/unrelated", request), equalTo(null));
     }
 
     @Test
     public void testShouldEvaluate_gatedRequestWhenGatingTypeIsNotProtected() {
         when(resourceSharingEnabledSetting.getDynamicSettingValue()).thenReturn(true);
         when(protectedResourceTypesSetting.getDynamicSettingValue()).thenReturn(List.of("some-other-type"));
-        when(resourcePluginInfo.gatingResolver(REQUEST_TYPE)).thenReturn(resolverReturning(List.of(GATING_ID), null));
+        doReturn(resolverReturning(List.of(GATING_ID), null)).when(resourcePluginInfo).authorizationRule(RESOLVED_ACTION);
 
-        assertThat(evaluator.shouldEvaluate(new GatedRequest()), equalTo(false));
+        assertThat(evaluator.selectTarget(RESOLVED_ACTION, new GatedRequest()), equalTo(null));
+    }
+
+    @Test
+    public void testUnprotectedRuleDoesNotSkipNamedResourceAuthorization() {
+        doReturn(resolverReturning(List.of(GATING_ID), null)).when(resourcePluginInfo).authorizationRule(RESOLVED_ACTION);
+        when(resourceSharingEnabledSetting.getDynamicSettingValue()).thenReturn(true);
+        when(protectedResourceTypesSetting.getDynamicSettingValue()).thenReturn(List.of(TYPE));
+        when(resourcePluginInfo.getResourceIndicesForProtectedTypes()).thenReturn(Set.of(IDX));
+
+        var target = evaluator.selectTarget(RESOLVED_ACTION, new MultiIdRequest(List.of("id-1")));
+        evaluator.evaluateAsync(target, RESOLVED_ACTION, mock(ActionListener.class));
+
+        verify(resourceAccessHandler).hasPermission(eq(List.of("id-1")), eq(TYPE), eq(RESOLVED_ACTION), any());
+    }
+
+    @Test
+    public void testProtectedRuleDeniesUnexpectedRequestClass() {
+        doReturn(resolverReturning(List.of(GATING_ID), null)).when(resourcePluginInfo).authorizationRule(RESOLVED_ACTION);
+
+        assertGatedEvaluation(new PlainRequest(), false);
+        verify(resourceAccessHandler, never()).hasPermission(anyCollection(), anyString(), anyString(), any());
     }
 
     private ResourceAccessEvaluator.Evaluation assertGatedEvaluation(boolean expectedAllowed) {
+        return assertGatedEvaluation(new GatedRequest(), expectedAllowed);
+    }
+
+    private ResourceAccessEvaluator.Evaluation assertGatedEvaluation(ActionRequest request, boolean expectedAllowed) {
         ActionListener<ResourceAccessEvaluator.Evaluation> callback = mock(ActionListener.class);
-        evaluator.evaluateAsync(ResourceAccessEvaluator.resourceRequest(new GatedRequest()), "read", callback);
+        when(resourceSharingEnabledSetting.getDynamicSettingValue()).thenReturn(true);
+        when(protectedResourceTypesSetting.getDynamicSettingValue()).thenReturn(List.of(GATING_TYPE));
+        evaluator.evaluateAsync(evaluator.selectTarget(RESOLVED_ACTION, request), RESOLVED_ACTION, callback);
 
         ArgumentCaptor<ResourceAccessEvaluator.Evaluation> captor = ArgumentCaptor.forClass(ResourceAccessEvaluator.Evaluation.class);
         verify(callback).onResponse(captor.capture());
@@ -494,27 +516,14 @@ public class ResourceAccessEvaluatorTest {
         return captor.getValue();
     }
 
-    private GatingResourceResolver resolverReturning(Collection<String> gatingIds, Exception failure) {
-        return new GatingResourceResolver() {
-            @Override
-            public String requestType() {
-                return REQUEST_TYPE;
+    private ResourceAuthorizationRule<GatedRequest> resolverReturning(Collection<String> gatingIds, Exception failure) {
+        return new ResourceAuthorizationRule<>(RESOLVED_ACTION, GatedRequest.class, GATING_TYPE, (request, listener) -> {
+            if (failure != null) {
+                listener.onFailure(failure);
+            } else {
+                listener.onResponse(gatingIds);
             }
-
-            @Override
-            public String gatingResourceType() {
-                return GATING_TYPE;
-            }
-
-            @Override
-            public void resolveGatingResourceIds(ActionRequest request, ActionListener<Collection<String>> listener) {
-                if (failure != null) {
-                    listener.onFailure(failure);
-                } else {
-                    listener.onResponse(gatingIds);
-                }
-            }
-        };
+        });
     }
 
     /**

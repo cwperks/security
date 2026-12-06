@@ -9,7 +9,6 @@
 package org.opensearch.security.resources;
 
 import java.util.Arrays;
-import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -23,12 +22,11 @@ import org.junit.Test;
 
 import org.opensearch.OpenSearchSecurityException;
 import org.opensearch.action.ActionRequest;
-import org.opensearch.core.action.ActionListener;
 import org.opensearch.index.engine.Engine;
 import org.opensearch.index.mapper.ParsedDocument;
 import org.opensearch.security.resources.settings.ResourceSharingProtectedResourcesSetting;
 import org.opensearch.security.setting.OpensearchDynamicSetting;
-import org.opensearch.security.spi.resources.GatingResourceResolver;
+import org.opensearch.security.spi.resources.ResourceAuthorizationRule;
 import org.opensearch.security.spi.resources.ResourceProvider;
 import org.opensearch.security.spi.resources.ResourceSharingExtension;
 import org.opensearch.security.spi.resources.client.ResourceSharingClient;
@@ -269,39 +267,24 @@ public class ResourcePluginInfoTests {
     }
 
     @Test
-    public void testRegistersGatingResourceResolverByRequestType() {
+    public void testRegistersResourceAuthorizationRuleByAction() {
         resourcePluginInfo.setResourceSharingExtensions(Set.of(gatingResolverExtension("monitor", "alerting-comment", "monitor")));
 
-        assertEquals("monitor", resourcePluginInfo.gatingResolver("alerting-comment").gatingResourceType());
-        assertNull(resourcePluginInfo.gatingResolver("monitor"));
+        assertEquals("monitor", resourcePluginInfo.authorizationRule("alerting-comment").targetResourceType());
+        assertNull(resourcePluginInfo.authorizationRule("monitor"));
     }
 
     @Test
-    public void testRejectsGatingResourceResolverClaimingARegisteredResourceType() {
-        // A request of a registered type is authorized against that type directly, so a resolver claiming the same name
-        // would never be consulted. Reject it rather than let it look registered.
+    public void testRejectsRuleForUnregisteredResourceType() {
         OpenSearchSecurityException ex = assertThrows(
             OpenSearchSecurityException.class,
-            () -> resourcePluginInfo.setResourceSharingExtensions(Set.of(gatingResolverExtension("monitor", "monitor", "monitor")))
+            () -> resourcePluginInfo.setResourceSharingExtensions(Set.of(gatingResolverExtension("monitor", "alerting-comment", "missing")))
         );
-        assertTrue(ex.getMessage().contains("is a registered resource type"));
-    }
-
-    /**
-     * {@code "indices"} is what {@link org.opensearch.action.DocRequest#type()} reports for a request that declares no
-     * type, so a resolver claiming it would be consulted for every such request in the cluster.
-     */
-    @Test
-    public void testRejectsGatingResourceResolverClaimingTheDefaultRequestType() {
-        OpenSearchSecurityException ex = assertThrows(
-            OpenSearchSecurityException.class,
-            () -> resourcePluginInfo.setResourceSharingExtensions(Set.of(gatingResolverExtension("monitor", "indices", "monitor")))
-        );
-        assertTrue(ex.getMessage().contains("default reported by"));
+        assertTrue(ex.getMessage().contains("targets unregistered resource type"));
     }
 
     @Test
-    public void testRejectsTwoGatingResourceResolversForTheSameRequestType() {
+    public void testRejectsTwoRulesForTheSameAction() {
         ResourceSharingExtension extension = new ResourceSharingExtension() {
             @Override
             public Set<ResourceProvider> getResourceProviders() {
@@ -309,11 +292,11 @@ public class ResourcePluginInfoTests {
             }
 
             @Override
-            public Set<GatingResourceResolver> getGatingResourceResolvers() {
-                var resolvers = new LinkedHashSet<GatingResourceResolver>();
-                resolvers.add(gatingResolver("alerting-comment", "monitor"));
-                resolvers.add(gatingResolver("alerting-comment", "monitor"));
-                return resolvers;
+            public Set<ResourceAuthorizationRule<?>> getResourceAuthorizationRules() {
+                var rules = new LinkedHashSet<ResourceAuthorizationRule<?>>();
+                rules.add(authorizationRule("alerting-comment", "monitor"));
+                rules.add(new ResourceAuthorizationRule<>("alerting-comment", ActionRequest.class, "monitor", (request, listener) -> {}));
+                return rules;
             }
 
             @Override
@@ -324,7 +307,7 @@ public class ResourcePluginInfoTests {
             OpenSearchSecurityException.class,
             () -> resourcePluginInfo.setResourceSharingExtensions(Set.of(extension))
         );
-        assertTrue(ex.getMessage().contains("already has a gating resource resolver"));
+        assertTrue(ex.getMessage().contains("already has a resource authorization rule"));
     }
 
     // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -337,8 +320,8 @@ public class ResourcePluginInfoTests {
             }
 
             @Override
-            public Set<GatingResourceResolver> getGatingResourceResolvers() {
-                return Set.of(gatingResolver(requestType, gatingType));
+            public Set<ResourceAuthorizationRule<?>> getResourceAuthorizationRules() {
+                return Set.of(authorizationRule(requestType, gatingType));
             }
 
             @Override
@@ -346,23 +329,13 @@ public class ResourcePluginInfoTests {
         };
     }
 
-    private GatingResourceResolver gatingResolver(String requestType, String gatingType) {
-        return new GatingResourceResolver() {
-            @Override
-            public String requestType() {
-                return requestType;
-            }
-
-            @Override
-            public String gatingResourceType() {
-                return gatingType;
-            }
-
-            @Override
-            public void resolveGatingResourceIds(ActionRequest request, ActionListener<Collection<String>> listener) {
-                listener.onResponse(List.of());
-            }
-        };
+    private ResourceAuthorizationRule<ActionRequest> authorizationRule(String action, String targetType) {
+        return new ResourceAuthorizationRule<>(
+            action,
+            ActionRequest.class,
+            targetType,
+            (request, listener) -> listener.onResponse(List.of())
+        );
     }
 
     /** The type of the document {@code indexOp} writes, or {@code null}. */
