@@ -190,20 +190,18 @@ public class SecurityRestFilter {
 
             RestRequest filteredRequest = maybeFilterRestRequest(request);
 
-            final SecurityRequestChannel requestChannel = SecurityRequestFactory.from(request, channel);
+            final SecurityRequest securityRequest = SecurityRequestFactory.from(request);
             // for audit logging
-            final SecurityRequestChannel filteredRequestChannel = SecurityRequestFactory.from(filteredRequest, channel);
+            final SecurityRequest filteredSecurityRequest = SecurityRequestFactory.from(filteredRequest);
 
-            DlsRequestHeadersUtil.extractAndStoreDlsRequestHeaders(requestChannel, threadContext, settings);
+            DlsRequestHeadersUtil.extractAndStoreDlsRequestHeaders(securityRequest, threadContext, settings);
 
-            // Authenticate request
             if (!NettyAttribute.popFrom(request, Netty4HttpRequestHeaderVerifier.IS_AUTHENTICATED).orElse(false)) {
-                // we aren't authenticated so we should skip this step
-                checkAndAuthenticateRequest(requestChannel);
-            }
-            if (requestChannel.getQueuedResponse().isPresent()) {
-                channel.sendResponse(requestChannel.getQueuedResponse().get().asRestResponse());
-                return;
+                Optional<SecurityResponse> authenticationFailure = checkAndAuthenticateRequest(securityRequest);
+                if (authenticationFailure.isPresent()) {
+                    channel.sendResponse(authenticationFailure.get().asRestResponse());
+                    return;
+                }
             }
 
             boolean performPermissionCheck = request.paramAsBoolean(SECURITY_PERFORM_PERMISSION_CHECK_PARAM, false);
@@ -215,7 +213,7 @@ public class SecurityRestFilter {
             String intiatingUser = threadContext.getTransient(OPENDISTRO_SECURITY_INITIATING_USER);
             if (userIsSuperAdmin(user, adminDNs)) {
                 // Super admins are always authorized
-                auditLog.logSucceededLogin(user.getName(), true, intiatingUser, filteredRequestChannel);
+                auditLog.logSucceededLogin(user.getName(), true, intiatingUser, filteredSecurityRequest);
                 if (performPermissionCheck) {
                     log.debug("Permission check skipped: Super admin has full access");
                     handleSuperAdminPermissionCheck(channel);
@@ -225,18 +223,18 @@ public class SecurityRestFilter {
                 return;
             }
             if (user != null) {
-                auditLog.logSucceededLogin(user.getName(), false, intiatingUser, filteredRequestChannel);
+                auditLog.logSucceededLogin(user.getName(), false, intiatingUser, filteredSecurityRequest);
             }
-            final Optional<SecurityResponse> deniedResponse = allowlistingSettings.checkRequestIsAllowed(requestChannel);
+            final Optional<SecurityResponse> deniedResponse = allowlistingSettings.checkRequestIsAllowed(securityRequest);
 
             if (deniedResponse.isPresent()) {
                 channel.sendResponse(deniedResponse.get().asRestResponse());
                 return;
             }
 
-            authorizeRequest(delegate, filteredRequestChannel, user);
-            if (filteredRequestChannel.getQueuedResponse().isPresent()) {
-                channel.sendResponse(filteredRequestChannel.getQueuedResponse().get().asRestResponse());
+            Optional<SecurityResponse> authorizationFailure = authorizeRequest(delegate, filteredSecurityRequest, user);
+            if (authorizationFailure.isPresent()) {
+                channel.sendResponse(authorizationFailure.get().asRestResponse());
                 return;
             }
 
@@ -307,8 +305,9 @@ public class SecurityRestFilter {
      * @param original REST handler originating request
      * @param request security representation of request metadata
      * @param user authenticated user
+     * @return a forbidden response if the route check denies access, or empty to continue handling the request.
      */
-    void authorizeRequest(RestHandler original, SecurityRequestChannel request, User user) {
+    Optional<SecurityResponse> authorizeRequest(RestHandler original, SecurityRequest request, User user) {
         List<RestHandler.Route> restRoutes = original.routes();
         Optional<RestHandler.Route> handler = restRoutes.stream()
             .filter(rh -> rh.getMethod().equals(request.method()))
@@ -319,13 +318,12 @@ public class SecurityRestFilter {
             && handler.get().hasProperty(RestHandler.Route.Property.ADMINISTRATIVE)
             && !evaluator.isRestAdmin(user, restAdminRoles)) {
             auditLog.logMissingPrivileges(request.path(), user == null ? null : user.getName(), request);
-            request.queueForSending(
+            return Optional.of(
                 new SecurityResponse(
                     HttpStatus.SC_FORBIDDEN,
                     "Administrative routes require a role listed in " + ConfigConstants.SECURITY_RESTAPI_ROLES_ENABLED
                 )
             );
-            return;
         }
         final boolean routeSupportsRestAuthorization = handler.isPresent() && handler.get() instanceof NamedRoute;
         if (routeSupportsRestAuthorization) {
@@ -349,35 +347,34 @@ public class SecurityRestFilter {
                 String err = String.format("no permissions for %s and %s", pres.getMissingPrivileges(), user);
                 log.debug(err);
 
-                request.queueForSending(new SecurityResponse(HttpStatus.SC_FORBIDDEN, err));
+                return Optional.of(new SecurityResponse(HttpStatus.SC_FORBIDDEN, err));
             }
         }
+        return Optional.empty();
     }
 
-    public void checkAndAuthenticateRequest(SecurityRequestChannel requestChannel) throws Exception {
+    public Optional<SecurityResponse> checkAndAuthenticateRequest(SecurityRequest securityRequest) throws Exception {
         threadContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_ORIGIN, Origin.REST.toString());
 
-        if (HTTPHelper.containsBadHeader(requestChannel)) {
+        if (HTTPHelper.containsBadHeader(securityRequest)) {
             final OpenSearchException exception = ExceptionUtils.createBadHeaderException();
             log.error(exception.toString());
-            auditLog.logBadHeaders(requestChannel);
+            auditLog.logBadHeaders(securityRequest);
 
-            requestChannel.queueForSending(new SecurityResponse(HttpStatus.SC_FORBIDDEN, exception));
-            return;
+            return Optional.of(new SecurityResponse(HttpStatus.SC_FORBIDDEN, exception));
         }
 
         if (SSLRequestHelper.containsBadHeader(threadContext, ConfigConstants.OPENDISTRO_SECURITY_CONFIG_PREFIX)) {
             final OpenSearchException exception = ExceptionUtils.createBadHeaderException();
             log.error(exception.toString());
-            auditLog.logBadHeaders(requestChannel);
+            auditLog.logBadHeaders(securityRequest);
 
-            requestChannel.queueForSending(new SecurityResponse(HttpStatus.SC_FORBIDDEN, exception));
-            return;
+            return Optional.of(new SecurityResponse(HttpStatus.SC_FORBIDDEN, exception));
         }
 
         final SSLInfo sslInfo;
         try {
-            if ((sslInfo = SSLRequestHelper.getSSLInfo(settings, configPath, requestChannel, principalExtractor)) != null) {
+            if ((sslInfo = SSLRequestHelper.getSSLInfo(settings, configPath, securityRequest, principalExtractor)) != null) {
                 if (sslInfo.getPrincipal() != null) {
                     threadContext.putTransient("_opendistro_security_ssl_principal", sslInfo.getPrincipal());
                 }
@@ -390,28 +387,25 @@ public class SecurityRestFilter {
             }
         } catch (SSLPeerUnverifiedException e) {
             log.error("No ssl info", e);
-            auditLog.logSSLException(requestChannel, e);
-            requestChannel.queueForSending(new SecurityResponse(HttpStatus.SC_FORBIDDEN, e));
-            return;
+            auditLog.logSSLException(securityRequest, e);
+            return Optional.of(new SecurityResponse(HttpStatus.SC_FORBIDDEN, e));
         }
 
-        if (!compatConfig.restAuthEnabled()) {
-            // Authentication is disabled
-            return;
+        if (!compatConfig.restAuthEnabled() || SecurityRestUtils.shouldSkipAuthentication(securityRequest)) {
+            return Optional.empty();
         }
 
-        if (!SecurityRestUtils.shouldSkipAuthentication(requestChannel)) {
-            if (!registry.authenticate(requestChannel)) {
-                // another roundtrip
-                org.apache.logging.log4j.ThreadContext.remove("user");
-            } else {
-                // make it possible to filter logs by username
-                org.apache.logging.log4j.ThreadContext.put(
-                    "user",
-                    ((User) threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER)).getName()
-                );
-            }
+        Optional<SecurityResponse> failure = registry.authenticate(securityRequest);
+        if (failure.isPresent()) {
+            org.apache.logging.log4j.ThreadContext.remove("user");
+        } else {
+            // Make it possible to filter logs by username.
+            org.apache.logging.log4j.ThreadContext.put(
+                "user",
+                ((User) threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER)).getName()
+            );
         }
+        return failure;
     }
 
     @Subscribe

@@ -128,18 +128,18 @@ public class SecurityGrpcFilter implements GrpcInterceptorProvider {
             Metadata metadata,
             ServerCallHandler<ReqT, RespT> serverCallHandler
         ) {
-            final GrpcRequestChannel requestChannel = new GrpcRequestChannel(serverCall, metadata);
+            final SecurityRequest request = SecurityRequestFactory.from(serverCall, metadata);
 
             try {
-                if (HTTPHelper.containsBadHeader(requestChannel)) {
-                    auditLog.logBadHeaders(requestChannel);
+                if (HTTPHelper.containsBadHeader(request)) {
+                    auditLog.logBadHeaders(request);
                     serverCall.close(Status.PERMISSION_DENIED.withDescription("Illegal security header in gRPC request"), new Metadata());
                     return new ServerCall.Listener<>() {
                     };
                 }
 
                 if (SSLRequestHelper.containsBadHeader(threadContext, ConfigConstants.OPENDISTRO_SECURITY_CONFIG_PREFIX)) {
-                    auditLog.logBadHeaders(requestChannel);
+                    auditLog.logBadHeaders(request);
                     serverCall.close(Status.PERMISSION_DENIED.withDescription("Illegal security header in thread context"), new Metadata());
                     return new ServerCall.Listener<>() {
                     };
@@ -150,14 +150,9 @@ public class SecurityGrpcFilter implements GrpcInterceptorProvider {
                  ConfigConstants.OPENDISTRO_SECURITY_USER
                  Authorization handled by the node-to-node transport layer given the authenticated user.
                  */
-                if (!backendRegistry.authenticate(requestChannel)) {
-                    if (requestChannel.getQueuedResponse().isPresent()) {
-                        // Send error response and close call
-                        serverCall.close(requestChannel.getQueuedResponseGrpcStatus(), new Metadata());
-                    } else {
-                        // Authentication failed without specific error
-                        serverCall.close(Status.UNAUTHENTICATED, new Metadata());
-                    }
+                final var authenticationFailure = backendRegistry.authenticate(request);
+                if (authenticationFailure.isPresent()) {
+                    serverCall.close(toGrpcStatus(authenticationFailure.get()), new Metadata());
                     return new ServerCall.Listener<>() {
                     };
                 }
@@ -165,20 +160,13 @@ public class SecurityGrpcFilter implements GrpcInterceptorProvider {
                 // Origin used in audit logging
                 threadContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_ORIGIN, AuditLog.Origin.GRPC.toString());
 
-                // Request may be rejected during authentication without throwing exception - Check and reject here
-                if (requestChannel.getQueuedResponse().isPresent()) {
-                    serverCall.close(Status.PERMISSION_DENIED, new Metadata());
-                    return new ServerCall.Listener<>() {
-                    };
-                }
-
                 // Log successful authentication for audit
                 final User user = threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER);
                 if (user != null) {
-                    auditLog.logSucceededLogin(user.getName(), false, null, requestChannel);
+                    auditLog.logSucceededLogin(user.getName(), false, null, request);
                 }
 
-                DlsRequestHeadersUtil.extractAndStoreDlsRequestHeaders(requestChannel, threadContext, settings);
+                DlsRequestHeadersUtil.extractAndStoreDlsRequestHeaders(request, threadContext, settings);
 
                 // Caller was authorized - Proceed with request
                 return serverCallHandler.startCall(serverCall, metadata);
@@ -192,5 +180,33 @@ public class SecurityGrpcFilter implements GrpcInterceptorProvider {
                 };
             }
         }
+    }
+
+    static Status toGrpcStatus(SecurityResponse response) {
+        return mapToGrpcStatus(response.getStatus()).withDescription(response.getBody());
+    }
+
+    /**
+     * Map HTTP status codes to gRPC Status enum.
+     * Please find full HTTP -> gRPC mappings here:
+     * https://github.com/opensearch-project/OpenSearch/issues/18926
+     */
+    private static Status mapToGrpcStatus(int httpStatus) {
+        return switch (httpStatus) {
+            case 100, 101, 200, 201, 202, 203, 204, 205, 206 -> Status.OK;
+            case 300, 301, 302, 303, 304, 305, 307, 411, 412, 417, 423, 424 -> Status.FAILED_PRECONDITION;
+            case 400, 406, 414, 415, 421, 422 -> Status.INVALID_ARGUMENT;
+            case 401, 407 -> Status.UNAUTHENTICATED;
+            case 402, 403 -> Status.PERMISSION_DENIED;
+            case 404, 410 -> Status.NOT_FOUND;
+            case 405, 501, 505 -> Status.UNIMPLEMENTED;
+            case 408, 504 -> Status.DEADLINE_EXCEEDED;
+            case 409 -> Status.ABORTED;
+            case 413, 416 -> Status.OUT_OF_RANGE;
+            case 429, 507 -> Status.RESOURCE_EXHAUSTED;
+            case 500 -> Status.INTERNAL;
+            case 502, 503 -> Status.UNAVAILABLE;
+            default -> Status.UNKNOWN;
+        };
     }
 }

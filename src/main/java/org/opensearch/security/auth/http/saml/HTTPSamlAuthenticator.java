@@ -42,8 +42,8 @@ import org.opensearch.security.auth.http.jwt.keybyoidc.BadCredentialsException;
 import org.opensearch.security.auth.http.jwt.keybyoidc.KeyProvider;
 import org.opensearch.security.filter.OpenSearchRequest;
 import org.opensearch.security.filter.SecurityRequest;
-import org.opensearch.security.filter.SecurityRequestChannelUnsupported;
 import org.opensearch.security.filter.SecurityResponse;
+import org.opensearch.security.filter.UnsupportedSecurityRequestException;
 import org.opensearch.security.opensaml.integration.SecurityXMLObjectProviderInitializer;
 import org.opensearch.security.support.ConfigConstants;
 import org.opensearch.security.support.PemKeyReader;
@@ -188,7 +188,7 @@ public class HTTPSamlAuthenticator implements HTTPAuthenticator, Destroyable {
             if (API_AUTHTOKEN_SUFFIX.equals(suffix)) {
                 // Verficiation of SAML ASC endpoint only works with RestRequests
                 if (!(request instanceof OpenSearchRequest)) {
-                    throw new SecurityRequestChannelUnsupported(
+                    throw new UnsupportedSecurityRequestException(
                         API_AUTHTOKEN_SUFFIX + " not supported for request of type " + request.getClass().getName()
                     );
                 } else {
@@ -206,8 +206,8 @@ public class HTTPSamlAuthenticator implements HTTPAuthenticator, Destroyable {
                 new SecurityResponse(HttpStatus.SC_UNAUTHORIZED, Map.of("WWW-Authenticate", getWwwAuthenticateHeader(saml2Settings)), "")
             );
         } catch (Exception e) {
-            if (e instanceof SecurityRequestChannelUnsupported) {
-                throw (SecurityRequestChannelUnsupported) e;
+            if (e instanceof UnsupportedSecurityRequestException) {
+                throw (UnsupportedSecurityRequestException) e;
             }
             log.error("Error in reRequestAuthentication()", e);
             return Optional.empty();
