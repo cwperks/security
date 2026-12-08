@@ -119,12 +119,15 @@ public class MaskedDerivedFieldTest {
     }
 
     @Test
-    public void multiFieldTermSuggestionsAreEmpty() {
-        String body = search(
-            MASKED,
-            "{\"size\":0,\"suggest\":{\"s\":{\"text\":\"alic\",\"term\":{\"field\":\"name.words\",\"suggest_mode\":\"always\"}}}}"
-        );
-        assertThat(body, containsString("\"options\":[]"));
+    public void multiFieldTermSuggestionsAreRejected() {
+        try (TestRestClient client = cluster.getRestClient(MASKED)) {
+            var response = client.postJson(
+                INDEX + "/_search",
+                "{\"size\":0,\"suggest\":{\"s\":{\"text\":\"alic\",\"term\":{\"field\":\"name.words\",\"suggest_mode\":\"always\"}}}}"
+            );
+            assertThat(response.getBody(), response.getStatusCode(), is(403));
+            assertThat(response.getBody(), containsString("Term and phrase suggestions are not supported"));
+        }
     }
 
     @Test
