@@ -12,6 +12,7 @@
 package org.opensearch.security.configuration;
 
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
@@ -20,13 +21,20 @@ import com.google.common.collect.ImmutableMap;
 import org.apache.logging.log4j.Level;
 import org.apache.logging.log4j.LogManager;
 import org.apache.lucene.search.BooleanClause;
+import org.apache.lucene.search.TotalHits;
 import org.junit.Test;
 
 import org.opensearch.OpenSearchSecurityException;
 import org.opensearch.action.ActionRequest;
 import org.opensearch.action.admin.cluster.shards.ClusterSearchShardsRequest;
+import org.opensearch.action.admin.indices.settings.get.GetSettingsAction;
+import org.opensearch.action.admin.indices.settings.get.GetSettingsRequest;
+import org.opensearch.action.admin.indices.settings.get.GetSettingsResponse;
+import org.opensearch.action.get.GetAction;
 import org.opensearch.action.get.GetRequest;
+import org.opensearch.action.get.GetResponse;
 import org.opensearch.action.get.MultiGetRequest;
+import org.opensearch.action.search.SearchAction;
 import org.opensearch.action.search.SearchRequest;
 import org.opensearch.action.search.SearchResponse;
 import org.opensearch.cluster.ClusterState;
@@ -35,12 +43,20 @@ import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.core.action.ActionListener;
+import org.opensearch.core.common.bytes.BytesArray;
+import org.opensearch.core.common.io.stream.NamedWriteableRegistry;
+import org.opensearch.core.xcontent.NamedXContentRegistry;
+import org.opensearch.index.query.BaseQueryRewriteContext;
 import org.opensearch.index.query.BoolQueryBuilder;
 import org.opensearch.index.query.ConstantScoreQueryBuilder;
 import org.opensearch.index.query.QueryBuilder;
 import org.opensearch.index.query.QueryBuilderVisitor;
 import org.opensearch.index.query.QueryBuilders;
+import org.opensearch.index.query.TermsQueryBuilder;
+import org.opensearch.indices.IndicesService;
 import org.opensearch.indices.TermsLookup;
+import org.opensearch.search.SearchHit;
+import org.opensearch.search.SearchHits;
 import org.opensearch.search.builder.SearchSourceBuilder;
 import org.opensearch.search.suggest.SuggestBuilder;
 import org.opensearch.search.suggest.term.TermSuggestionBuilder;
@@ -49,6 +65,7 @@ import org.opensearch.security.privileges.PrivilegesEvaluationContext;
 import org.opensearch.security.privileges.dlsfls.DlsRestriction;
 import org.opensearch.security.privileges.dlsfls.DocumentPrivileges;
 import org.opensearch.security.privileges.dlsfls.IndexToRuleMap;
+import org.opensearch.security.queries.QueryBuilderTraverser;
 import org.opensearch.security.support.ConfigConstants;
 import org.opensearch.transport.client.Client;
 
@@ -61,6 +78,7 @@ import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.sameInstance;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -1088,7 +1106,7 @@ public class DlsFilterLevelActionHandlerTest {
         when(context.getResolvedIndices()).thenReturn(resolved);
         when(clusterService.state()).thenReturn(mock(ClusterState.class));
         when(restrictions.getIndexMap()).thenAnswer(invocation -> {
-            assertThat(threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE), is("true"));
+            assertThat(threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE), is((String) null));
             return ImmutableMap.of();
         });
 
@@ -1367,8 +1385,14 @@ public class DlsFilterLevelActionHandlerTest {
             QueryBuilder[] branches = { QueryBuilders.matchAllQuery(), QueryBuilders.termQuery("tag", "search") };
             stubHybridQuery(hybrid, branches);
             when(hybrid.filter(any(QueryBuilder.class))).thenAnswer(invocation -> {
+                QueryBuilder policy = invocation.getArgument(0);
+                var terms = QueryBuilderTraverser.findAll(policy, TermsQueryBuilder.class::isInstance);
+                assertThat(terms, hasSize(1));
+                TermsQueryBuilder resolved = (TermsQueryBuilder) terms.iterator().next();
+                assertThat(resolved.termsLookup(), is((TermsLookup) null));
+                assertThat(resolved.values(), contains("allowed"));
                 for (int i = 0; i < branches.length; i++) {
-                    branches[i] = branches[i].filter(invocation.getArgument(0));
+                    branches[i] = branches[i].filter(policy);
                 }
                 return hybrid;
             });
@@ -1389,15 +1413,23 @@ public class DlsFilterLevelActionHandlerTest {
             ClusterService clusterService = mock(ClusterService.class);
             when(clusterService.state()).thenReturn(mock(ClusterState.class));
             Client client = mock(Client.class);
+            IndicesService indicesService = mock(IndicesService.class);
+            AtomicReference<Runnable> completeFirstLookup = new AtomicReference<>();
+            if (!suggest) {
+                when(client.settings()).thenReturn(Settings.EMPTY);
+                when(indicesService.getRewriteContext(any())).thenReturn(
+                    new BaseQueryRewriteContext(NamedXContentRegistry.EMPTY, new NamedWriteableRegistry(List.of()), client, () -> 0L)
+                );
+                stubPolicyLookup(client, threadContext, queryLookup, completeFirstLookup);
+            }
+
             AtomicReference<ActionListener<SearchResponse>> callback = new AtomicReference<>();
             AtomicReference<Supplier<ThreadContext.StoredContext>> childContext = new AtomicReference<>();
             doAnswer(invocation -> {
                 assertThat(request.source().query(), sameInstance(hybrid));
                 assertThat(threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE), is("true"));
                 assertThat(threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_DLS_QUERY_FILTER_APPLIED), is((String) null));
-                DocumentAllowList allowlist = DocumentAllowList.get(threadContext);
-                assertThat(allowlist.isAllowed("lookup", queryLookup ? DocumentAllowList.ANY_DOCUMENT_ID : "alice"), is(true));
-                assertThat(allowlist.isAllowed("unrelated", "alice"), is(false));
+                assertThat(DocumentAllowList.get(threadContext).isEmpty(), is(true));
                 callback.set(invocation.getArgument(1));
                 childContext.set(threadContext.newRestorableContext(false));
                 return null;
@@ -1429,7 +1461,7 @@ public class DlsFilterLevelActionHandlerTest {
                 listener,
                 client,
                 clusterService,
-                null,
+                indicesService,
                 threadContext,
                 DlsFilterLevelActionHandler.QueryHandling.HYBRID_FILTER_LEVEL
             );
@@ -1446,6 +1478,12 @@ public class DlsFilterLevelActionHandlerTest {
                 assertThat(completed.get(), is(0));
                 try (ThreadContext.StoredContext worker = threadContext.stashContext()) {
                     threadContext.putHeader("worker", "unrelated");
+                    verify(client, never()).search(
+                        any(SearchRequest.class),
+                        org.mockito.ArgumentMatchers.<ActionListener<SearchResponse>>any()
+                    );
+                    completeFirstLookup.get().run();
+                    assertThat(threadContext.getHeader("worker"), is("unrelated"));
                     try (ThreadContext.StoredContext child = childContext.get().get()) {
                         if (fail) {
                             callback.get().onFailure(failure);
@@ -1461,6 +1499,50 @@ public class DlsFilterLevelActionHandlerTest {
             assertThat(completed.get(), is(1));
             assertThat(threadContext.getHeader("caller"), is("original"));
         }
+    }
+
+    static void stubPolicyLookup(
+        Client client,
+        ThreadContext threadContext,
+        boolean queryLookup,
+        AtomicReference<Runnable> completeFirstLookup
+    ) {
+        if (queryLookup) {
+            GetSettingsResponse settings = mock(GetSettingsResponse.class);
+            when(settings.getIndexToSettings()).thenReturn(Map.of("lookup", Settings.EMPTY));
+            SearchHit hit = new SearchHit(0).sourceRef(new BytesArray("{\"tenants\":[\"allowed\"]}"));
+            SearchHits hits = new SearchHits(new SearchHit[] { hit }, new TotalHits(1, TotalHits.Relation.EQUAL_TO), 1);
+            SearchResponse lookup = mock(SearchResponse.class);
+            when(lookup.getHits()).thenReturn(hits);
+            doAnswer(call -> {
+                assertPolicyLookupContext(threadContext, DocumentAllowList.ANY_DOCUMENT_ID);
+                ActionListener<GetSettingsResponse> listener = call.getArgument(2);
+                completeFirstLookup.set(() -> listener.onResponse(settings));
+                return null;
+            }).when(client).execute(eq(GetSettingsAction.INSTANCE), any(GetSettingsRequest.class), any());
+            doAnswer(call -> {
+                assertPolicyLookupContext(threadContext, DocumentAllowList.ANY_DOCUMENT_ID);
+                call.<ActionListener<SearchResponse>>getArgument(2).onResponse(lookup);
+                return null;
+            }).when(client).execute(eq(SearchAction.INSTANCE), any(SearchRequest.class), any());
+        } else {
+            GetResponse lookup = mock(GetResponse.class);
+            when(lookup.getSourceAsMap()).thenReturn(Map.of("tenants", List.of("allowed")));
+            doAnswer(call -> {
+                assertPolicyLookupContext(threadContext, "alice");
+                ActionListener<GetResponse> listener = call.getArgument(2);
+                completeFirstLookup.set(() -> listener.onResponse(lookup));
+                return null;
+            }).when(client).execute(eq(GetAction.INSTANCE), any(GetRequest.class), any());
+        }
+    }
+
+    private static void assertPolicyLookupContext(ThreadContext threadContext, String lookupId) {
+        assertThat(threadContext.getHeader("caller"), is("original"));
+        assertThat(threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE), is((String) null));
+        DocumentAllowList allowlist = DocumentAllowList.get(threadContext);
+        assertThat(allowlist.isAllowed("lookup", lookupId), is(true));
+        assertThat(allowlist.isAllowed("unrelated", lookupId), is(false));
     }
 
     private static BoolQueryBuilder createDlsQuery() {

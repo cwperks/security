@@ -19,6 +19,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.stream.StreamSupport;
 
 import com.google.common.collect.ImmutableList;
@@ -54,6 +55,7 @@ import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.index.query.ParsedQuery;
 import org.opensearch.index.query.QueryBuilder;
 import org.opensearch.index.reindex.ReindexAction;
+import org.opensearch.indices.IndicesService;
 import org.opensearch.script.mustache.RenderSearchTemplateAction;
 import org.opensearch.search.DocValueFormat;
 import org.opensearch.search.aggregations.AggregationBuilder;
@@ -76,7 +78,6 @@ import org.opensearch.search.query.QuerySearchResult;
 import org.opensearch.search.suggest.phrase.PhraseSuggestionBuilder;
 import org.opensearch.search.suggest.term.TermSuggestionBuilder;
 import org.opensearch.secure_sm.AccessController;
-import org.opensearch.security.OpenSearchSecurityPlugin;
 import org.opensearch.security.privileges.DocumentAllowList;
 import org.opensearch.security.privileges.PrivilegesEvaluationContext;
 import org.opensearch.security.privileges.PrivilegesEvaluationException;
@@ -108,6 +109,7 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
 
     private final Client nodeClient;
     private final ClusterService clusterService;
+    private final Supplier<IndicesService> indicesService;
     private final ThreadContext threadContext;
     private final Mode mode;
     private final NamedXContentRegistry namedXContentRegistry;
@@ -123,6 +125,7 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
         Settings settings,
         Client nodeClient,
         ClusterService clusterService,
+        Supplier<IndicesService> indicesService,
         NamedXContentRegistry namedXContentRegistry,
         ThreadPool threadPool,
         DlsFlsBaseContext dlsFlsBaseContext,
@@ -133,6 +136,7 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
         super();
         this.nodeClient = nodeClient;
         this.clusterService = clusterService;
+        this.indicesService = indicesService;
         this.threadContext = threadPool.getThreadContext();
         this.mode = Mode.get(settings);
         this.namedXContentRegistry = namedXContentRegistry;
@@ -210,7 +214,7 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
                         listener,
                         nodeClient,
                         clusterService,
-                        OpenSearchSecurityPlugin.GuiceHolder.getIndicesService(),
+                        indicesService.get(),
                         threadContext,
                         DlsFilterLevelActionHandler.QueryHandling.FILTER_LEVEL
                     );
@@ -442,7 +446,7 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
                     listener,
                     nodeClient,
                     clusterService,
-                    OpenSearchSecurityPlugin.GuiceHolder.getIndicesService(),
+                    indicesService.get(),
                     threadContext,
                     applyDlsFilterToHybridQuery
                         ? (doFilterLevelDls

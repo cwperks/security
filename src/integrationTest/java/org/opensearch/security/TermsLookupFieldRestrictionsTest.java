@@ -26,6 +26,8 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.nullValue;
 import static org.opensearch.action.support.WriteRequest.RefreshPolicy.IMMEDIATE;
 import static org.opensearch.test.framework.TestSecurityConfig.AuthcDomain.AUTHC_HTTPBASIC_INTERNAL;
+import static org.opensearch.test.framework.matcher.RestMatchers.isForbidden;
+import static org.opensearch.test.framework.matcher.RestMatchers.isNotFound;
 import static org.opensearch.test.framework.matcher.RestMatchers.isOk;
 
 public class TermsLookupFieldRestrictionsTest {
@@ -41,6 +43,18 @@ public class TermsLookupFieldRestrictionsTest {
         lookupRole()
     );
 
+    private static final User POLICY_LOOKUP_USER = new User("policy_lookup_user").roles(
+        new Role("query_lookup_dls").clusterPermissions("cluster_composite_ops_ro")
+            .indexPermissions("read")
+            .dls(
+                QueryBuilders.termsLookupQuery(
+                    "department",
+                    new TermsLookup("lookup", null, "secret", QueryBuilders.termQuery("name", "lookup"))
+                )
+            )
+            .on("documents")
+    );
+
     private static Role lookupRole() {
         return new Role("lookup_dls").clusterPermissions("cluster_composite_ops_ro")
             .indexPermissions("read")
@@ -52,7 +66,7 @@ public class TermsLookupFieldRestrictionsTest {
     public static final LocalCluster cluster = new LocalCluster.Builder().clusterManager(ClusterManager.SINGLENODE)
         .anonymousAuth(false)
         .authc(AUTHC_HTTPBASIC_INTERNAL)
-        .users(FLS_USER, MASKED_USER)
+        .users(FLS_USER, MASKED_USER, POLICY_LOOKUP_USER)
         .build();
 
     @BeforeClass
@@ -80,6 +94,29 @@ public class TermsLookupFieldRestrictionsTest {
     @Test
     public void fieldMaskingSurvivesLookupInMultiIndexSearch() {
         assertFieldRestrictions(MASKED_USER);
+    }
+
+    @Test
+    public void evaluatesRoleLookupWithoutDirectAccessToLookupIndex() {
+        try (TestRestClient client = cluster.getRestClient(POLICY_LOOKUP_USER)) {
+            var response = client.get("documents/_search");
+            assertThat(response, isOk());
+            JsonNode body = response.bodyAsJsonNode();
+            assertThat(body.at("/_shards/failed").asInt(), equalTo(0));
+            assertThat(body.at("/hits/total/value").asInt(), equalTo(1));
+            assertThat(body.at("/hits/hits/0/_id").asText(), equalTo("allowed"));
+            assertThat(client.get("documents/_doc/allowed"), isOk());
+            assertThat(client.get("documents/_doc/denied"), isNotFound());
+
+            var multiGet = client.postJson("documents/_mget", """
+                {"ids": ["allowed", "denied"]}
+                """);
+            assertThat(multiGet, isOk());
+            JsonNode documents = multiGet.bodyAsJsonNode().path("docs");
+            assertThat(documents.size(), equalTo(1));
+            assertThat(documents.get(0).path("_id").asText(), equalTo("allowed"));
+            assertThat(client.get("lookup/_search"), isForbidden());
+        }
     }
 
     private void assertFieldRestrictions(User user) {

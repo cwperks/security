@@ -25,10 +25,15 @@ import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.security.support.ConfigConstants;
 
 /**
- * Defines which indices and documents are implicitly accessible although a user does not have
- * explicit permissions for it. This is required for executing TLQ in DLS queries. In this case
- * the user does not have direct access to the index for the term lookup. However, we need to allow
- * access for executing the actual TLQ. The document allow list is scoped to individual requests.
+ * Grants temporary access to documents or indices through an internal {@link ThreadContext} header.
+ * A role-defined document-level security policy uses this grant to fetch terms from a lookup document
+ * that the caller may lack permission to read. Dashboards multitenancy also uses it for redirected
+ * index access.
+ * <p>
+ * An entry with a document ID permits a matching GET. An entry with {@link #ANY_DOCUMENT_ID}
+ * permits search and index-settings requests when every requested index has such an entry.
+ * The header can propagate to child requests, so the caller of {@link #applyTo} determines
+ * the grant's scope through the thread context in which it dispatches the request.
  */
 public class DocumentAllowList {
 
@@ -52,9 +57,11 @@ public class DocumentAllowList {
     }
 
     public static boolean isAllowed(ActionRequest request, ThreadContext threadContext) {
-        final var documentAllowList = DocumentAllowList.get(threadContext);
+        return get(threadContext).isAllowed(request);
+    }
 
-        if (documentAllowList.isEmpty()) {
+    public boolean isAllowed(ActionRequest request) {
+        if (isEmpty()) {
             return false;
         }
 
@@ -63,20 +70,20 @@ public class DocumentAllowList {
         // GetSettingsRequest: query-based TLQ retrieves the index setting (during the fetch phase).
         // Other request types (including writes) are never allowlisted.
         if (request instanceof GetRequest getRequest) {
-            if (documentAllowList.isAllowed(getRequest.index(), getRequest.id())) {
-                log.debug("Request {} is allowed by {}", request, documentAllowList);
+            if (isAllowed(getRequest.index(), getRequest.id())) {
+                log.debug("Request {} is allowed by {}", request, this);
                 return true;
             }
             return false;
         } else if (request instanceof SearchRequest searchRequest) {
-            if (isIndicesAllowlisted(documentAllowList, searchRequest.indices())) {
-                log.debug("Request {} is allowed by {}", request, documentAllowList);
+            if (areIndicesAllowlisted(searchRequest.indices())) {
+                log.debug("Request {} is allowed by {}", request, this);
                 return true;
             }
             return false;
         } else if (request instanceof GetSettingsRequest getSettingsRequest) {
-            if (isIndicesAllowlisted(documentAllowList, getSettingsRequest.indices())) {
-                log.debug("Request {} is allowed by {}", request, documentAllowList);
+            if (areIndicesAllowlisted(getSettingsRequest.indices())) {
+                log.debug("Request {} is allowed by {}", request, this);
                 return true;
             }
             return false;
@@ -87,12 +94,12 @@ public class DocumentAllowList {
 
     // allMatch semantics: at privilege-evaluation time, every index in the request must be
     // covered. DlsFlsValveImpl uses anyMatch+size()==1 for a different purpose (per-shard bypass).
-    private static boolean isIndicesAllowlisted(DocumentAllowList documentAllowList, String[] indices) {
+    private boolean areIndicesAllowlisted(String[] indices) {
         if (indices == null || indices.length == 0) {
             return false;
         }
         for (String index : indices) {
-            if (index == null || !documentAllowList.isAllowed(index, ANY_DOCUMENT_ID)) {
+            if (index == null || !isAllowed(index, ANY_DOCUMENT_ID)) {
                 return false;
             }
         }
