@@ -1,0 +1,56 @@
+# SPDX-License-Identifier: Apache-2.0
+x-opensearch: &opensearch
+  image: opensearchproject/opensearch:3.10.1
+  environment: &opensearch-environment
+    OPENSEARCH_INITIAL_ADMIN_PASSWORD: ${OPENSEARCH_INITIAL_ADMIN_PASSWORD:?Set a demo admin password}
+    OPENSEARCH_JAVA_HOME: /opt/pq-jdk
+    OPENSEARCH_JAVA_OPTS: >-
+      -Xms512m -Xmx512m
+      -Djdk.tls.namedGroups=MLKEM768
+      -Djdk.tls.client.SignatureSchemes=mldsa65
+      -Djdk.tls.server.SignatureSchemes=mldsa65
+    cluster.name: post-quantum-demo
+    cluster.initial_cluster_manager_nodes: node-a,node-b
+    discovery.seed_hosts: node-a,node-b
+    plugins.security.ssl.http.enabled_protocols: TLSv1.3
+    plugins.security.ssl.http.keystore_type: PKCS12
+    plugins.security.ssl.http.keystore_filepath: pq/node.p12
+    plugins.security.ssl.http.keystore_password: changeit
+    plugins.security.ssl.http.truststore_type: PKCS12
+    plugins.security.ssl.http.truststore_filepath: pq/trust.p12
+    plugins.security.ssl.http.truststore_password: changeit
+    plugins.security.ssl.transport.enabled_protocols: TLSv1.3
+    plugins.security.ssl.transport.keystore_type: PKCS12
+    plugins.security.ssl.transport.keystore_filepath: pq/node.p12
+    plugins.security.ssl.transport.keystore_password: changeit
+    plugins.security.ssl.transport.truststore_type: PKCS12
+    plugins.security.ssl.transport.truststore_filepath: pq/trust.p12
+    plugins.security.ssl.transport.truststore_password: changeit
+
+services:
+  node-a:
+    <<: *opensearch
+    environment:
+      <<: *opensearch-environment
+      node.name: node-a
+    ports:
+      - "127.0.0.1:9200:9200"
+    volumes:
+      - ${OPENSEARCH_PQ_JDK_HOME:?Set the path to an extracted Linux JDK}:/opt/pq-jdk:ro
+      - ./certificates/node-a.p12:/usr/share/opensearch/config/pq/node.p12:ro
+      - ./certificates/trust.p12:/usr/share/opensearch/config/pq/trust.p12:ro
+      - node-a-data:/usr/share/opensearch/data
+  node-b:
+    <<: *opensearch
+    environment:
+      <<: *opensearch-environment
+      node.name: node-b
+    volumes:
+      - ${OPENSEARCH_PQ_JDK_HOME:?Set the path to an extracted Linux JDK}:/opt/pq-jdk:ro
+      - ./certificates/node-b.p12:/usr/share/opensearch/config/pq/node.p12:ro
+      - ./certificates/trust.p12:/usr/share/opensearch/config/pq/trust.p12:ro
+      - node-b-data:/usr/share/opensearch/data
+
+volumes:
+  node-a-data:
+  node-b-data:
