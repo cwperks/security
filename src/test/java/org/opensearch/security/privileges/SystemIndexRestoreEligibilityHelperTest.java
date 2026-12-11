@@ -61,22 +61,11 @@ public class SystemIndexRestoreEligibilityHelperTest {
     }
 
     @Test
-    public void isRestAdmin_trueForRestApiRole() {
-        assertThat(helper.isRestAdmin(Set.of("all_access")), is(true));
+    public void isRestAdmin_followsRestApiRolesSetting() {
+        // The matching rules themselves are covered by RestAdminRolesTest; this checks the helper is wired to the setting.
         assertThat(helper.isRestAdmin(Set.of("readall", "custom_rest_admin")), is(true));
-    }
-
-    @Test
-    public void isRestAdmin_falseForOtherRolesOrNone() {
         assertThat(helper.isRestAdmin(Set.of("readall")), is(false));
-        assertThat(helper.isRestAdmin(Set.of()), is(false));
-        assertThat(helper.isRestAdmin(null), is(false));
-    }
-
-    @Test
-    public void isRestAdmin_falseWhenRestApiRolesNotConfigured() {
-        SystemIndexRestoreEligibilityHelper unconfigured = helper(Settings.EMPTY);
-        assertThat(unconfigured.isRestAdmin(Set.of("all_access")), is(false));
+        assertThat(helper(Settings.EMPTY).isRestAdmin(Set.of("all_access")), is(false));
     }
 
     @Test
