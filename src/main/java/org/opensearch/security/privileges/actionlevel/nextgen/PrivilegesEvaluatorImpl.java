@@ -77,7 +77,6 @@ import org.opensearch.security.support.WildcardMatcher;
 import org.opensearch.security.user.User;
 import org.opensearch.tasks.Task;
 import org.opensearch.threadpool.ThreadPool;
-import org.opensearch.transport.TransportService;
 
 import static org.opensearch.security.support.ConfigConstants.OPENSEARCH_SECURITY_DLS_REQUEST_HEADERS;
 
@@ -295,7 +294,7 @@ public class PrivilegesEvaluatorImpl implements org.opensearch.security.privileg
             return result;
         }
 
-        if (isClusterPermission(context, action)) {
+        if (isClusterPermission(action, context.getLegacyActionNames(action))) {
             PrivilegesEvaluatorResponse result = checkClusterPermission(context, action, request);
             logPrivilegeEvaluationResult(context, result, "cluster");
             return result;
@@ -304,17 +303,6 @@ public class PrivilegesEvaluatorImpl implements org.opensearch.security.privileg
             logPrivilegeEvaluationResult(context, result, "index");
             return result;
         }
-    }
-
-    private boolean isClusterPermission(PrivilegesEvaluationContext context, String action) {
-        if (isClusterPermission(action)) {
-            return true;
-        }
-        // Preserve cluster authorization for actions renamed into a plugin namespace.
-        // A legacy cluster name must not reclassify a built-in index action.
-        return !action.startsWith("indices:")
-            && !TransportService.isValidActionName(action)
-            && context.getActionNames(action).stream().anyMatch(name -> name.startsWith("cluster:"));
     }
 
     PrivilegesEvaluatorResponse checkClusterPermission(PrivilegesEvaluationContext context, String action, ActionRequest request) {
@@ -454,6 +442,11 @@ public class PrivilegesEvaluatorImpl implements org.opensearch.security.privileg
         }
 
         return presponse;
+    }
+
+    @Override
+    public boolean isClusterPermission(String action, Set<String> legacyNames) {
+        return actionConfiguration.isClusterPermission(action, legacyNames);
     }
 
     @Override

@@ -135,7 +135,7 @@ public class PrivilegesEvaluatorImplTest {
                 .get()
         );
         Set<String> names = Set.of(SearchAction.NAME, "cluster:allowed/legacy_search");
-        when(context.getActionNames(SearchAction.NAME)).thenReturn(names);
+        when(context.getLegacyActionNames(SearchAction.NAME)).thenReturn(Set.of("cluster:allowed/legacy_search"));
         when(context.getClusterActionNames(SearchAction.NAME)).thenReturn(names);
 
         assertThat(subject.evaluate(context), isForbidden());

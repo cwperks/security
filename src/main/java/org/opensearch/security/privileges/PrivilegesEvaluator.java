@@ -28,6 +28,7 @@ package org.opensearch.security.privileges;
 
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Supplier;
 
 import org.opensearch.OpenSearchSecurityException;
@@ -73,6 +74,11 @@ public interface PrivilegesEvaluator {
     PrivilegesEvaluatorResponse evaluate(PrivilegesEvaluationContext context);
 
     boolean isClusterPermission(String action);
+
+    /** Classifies a canonical action for both request authorization and permission discovery. */
+    default boolean isClusterPermission(String action, Set<String> legacyNames) {
+        return isClusterPermission(action);
+    }
 
     void updateConfiguration(
         FlattenedActionGroups actionGroups,

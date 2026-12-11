@@ -8,6 +8,7 @@
 
 package org.opensearch.security.privileges;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.function.Supplier;
@@ -46,6 +47,10 @@ import org.opensearch.test.framework.testplugins.dummy.dummyaction.DummyResponse
 import org.opensearch.transport.TransportService;
 import org.opensearch.transport.client.node.NodeClient;
 
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.hasItems;
+import static org.hamcrest.Matchers.not;
 import static org.opensearch.rest.RestRequest.Method.GET;
 import static org.opensearch.test.framework.TestSecurityConfig.AuthcDomain.AUTHC_HTTPBASIC_INTERNAL;
 
@@ -88,6 +93,22 @@ public class ActionAliasIntegrationTest {
         try (TestRestClient client = cluster.getRestClient(UNRELATED_READER)) {
             client.get(ACTION_PATH + "/canonical").assertStatusCode(403);
             client.get(ACTION_PATH + "/legacy").assertStatusCode(403);
+        }
+    }
+
+    @Test
+    public void permissionsApiListsBothNamesAsClusterPermissions() throws Exception {
+        try (TestRestClient client = cluster.getAdminCertRestClient()) {
+            var response = client.get("_plugins/_security/api/permissions");
+            response.assertStatusCode(200);
+            var body = response.bodyAsJsonNode();
+            List<String> clusterPermissions = new ArrayList<>();
+            List<String> indexPermissions = new ArrayList<>();
+            body.get("cluster_permissions").forEach(name -> clusterPermissions.add(name.asString()));
+            body.get("index_permissions").forEach(name -> indexPermissions.add(name.asString()));
+            assertThat(clusterPermissions, hasItems(CANONICAL, LEGACY));
+            assertThat(indexPermissions, not(hasItem(CANONICAL)));
+            assertThat(indexPermissions, not(hasItem(LEGACY)));
         }
     }
 

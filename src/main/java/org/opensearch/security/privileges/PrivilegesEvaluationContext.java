@@ -107,26 +107,24 @@ public class PrivilegesEvaluationContext {
         this.headersForDls = (headersForDls == null) ? List.of() : headersForDls;
     }
 
-    /**
-     * Names registered by the transport action for this operation. Never expand a different permission checked
-     * as part of the request (for example, a synthetic all-PITs permission) using this request's aliases.
-     */
-    public Set<String> getActionNames(String permission) {
-        if (!action.equals(permission) || actionRequestMetadata == null || actionRequestMetadata.legacyActionNames().isEmpty()) {
-            return Set.of(permission);
-        }
-        return ImmutableSet.<String>builder().add(action).addAll(actionRequestMetadata.legacyActionNames()).build();
+    /** A separate permission checked during this request must not inherit the transport action's aliases. */
+    public Set<String> getLegacyActionNames(String permission) {
+        return action.equals(permission) && actionRequestMetadata != null ? actionRequestMetadata.legacyActionNames() : Set.of();
     }
 
-    /**
-     * Cluster permission compatibility applies to legacy cluster names for this operation.
-     */
+    public Set<String> getActionNames(String permission) {
+        Set<String> aliases = getLegacyActionNames(permission);
+        return aliases.isEmpty() ? Set.of(permission) : ImmutableSet.<String>builder().add(permission).addAll(aliases).build();
+    }
+
+    /** Cluster permission compatibility applies only to legacy cluster names. */
     public Set<String> getClusterActionNames(String permission) {
-        if (!action.equals(permission) || actionRequestMetadata == null || actionRequestMetadata.legacyActionNames().isEmpty()) {
+        Set<String> aliases = getLegacyActionNames(permission);
+        if (aliases.isEmpty()) {
             return Set.of(permission);
         }
         ImmutableSet.Builder<String> names = ImmutableSet.<String>builder().add(permission);
-        actionRequestMetadata.legacyActionNames().stream().filter(name -> name.startsWith("cluster:")).forEach(names::add);
+        aliases.stream().filter(name -> name.startsWith("cluster:")).forEach(names::add);
         return names.build();
     }
 
