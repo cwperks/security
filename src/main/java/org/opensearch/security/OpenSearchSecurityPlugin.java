@@ -128,6 +128,7 @@ import org.opensearch.plugins.ExtensionAwarePlugin;
 import org.opensearch.plugins.IdentityPlugin;
 import org.opensearch.plugins.MapperPlugin;
 import org.opensearch.plugins.Plugin;
+import org.opensearch.plugins.SearchPlugin;
 import org.opensearch.plugins.SecureHttpTransportSettingsProvider;
 import org.opensearch.plugins.SecureSettingsFactory;
 import org.opensearch.plugins.SecureTransportSettingsProvider;
@@ -175,6 +176,7 @@ import org.opensearch.security.configuration.CompatConfig;
 import org.opensearch.security.configuration.ConfigurationRepository;
 import org.opensearch.security.configuration.DlsFlsRequestValve;
 import org.opensearch.security.configuration.DlsFlsValveImpl;
+import org.opensearch.security.configuration.DlsSearchRewriteClient;
 import org.opensearch.security.configuration.Salt;
 import org.opensearch.security.configuration.SecurityConfigVersionHandler;
 import org.opensearch.security.configuration.SecurityFlsDlsIndexSearcherWrapper;
@@ -297,6 +299,7 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
         ClusterPlugin,
         MapperPlugin,
         IdentityPlugin,
+        SearchPlugin,
         ExtensionAwarePlugin,
         ExtensiblePlugin
 
@@ -1029,6 +1032,11 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
         }
 
         return handlers;
+    }
+
+    @Override
+    public Optional<UnaryOperator<Client>> getSearchRewriteClientWrapper() {
+        return client || disabled || sslConfig.isSslOnlyMode() ? Optional.empty() : Optional.of(DlsSearchRewriteClient::new);
     }
 
     @Override
