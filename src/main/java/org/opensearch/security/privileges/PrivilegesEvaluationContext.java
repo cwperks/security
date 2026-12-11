@@ -13,6 +13,7 @@ package org.opensearch.security.privileges;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -104,6 +105,27 @@ public class PrivilegesEvaluationContext {
         this.actionRequestMetadata = actionRequestMetadata;
         this.actionPrivileges = actionPrivileges;
         this.headersForDls = (headersForDls == null) ? List.of() : headersForDls;
+    }
+
+    /** A separate permission checked during this request must not inherit the transport action's aliases. */
+    public Set<String> getLegacyActionNames(String permission) {
+        return action.equals(permission) && actionRequestMetadata != null ? actionRequestMetadata.legacyActionNames() : Set.of();
+    }
+
+    public Set<String> getActionNames(String permission) {
+        Set<String> aliases = getLegacyActionNames(permission);
+        return aliases.isEmpty() ? Set.of(permission) : ImmutableSet.<String>builder().add(permission).addAll(aliases).build();
+    }
+
+    /** Cluster permission compatibility applies only to legacy cluster names. */
+    public Set<String> getClusterActionNames(String permission) {
+        Set<String> aliases = getLegacyActionNames(permission);
+        if (aliases.isEmpty()) {
+            return Set.of(permission);
+        }
+        ImmutableSet.Builder<String> names = ImmutableSet.<String>builder().add(permission);
+        aliases.stream().filter(name -> name.startsWith("cluster:")).forEach(names::add);
+        return names.build();
     }
 
     public User getUser() {

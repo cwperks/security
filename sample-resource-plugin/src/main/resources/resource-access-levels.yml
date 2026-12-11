@@ -3,7 +3,8 @@ resource_types:
       sample_read_only:
         default: true
         allowed_actions:
-          - "sampleresource:get"
+          # Exercise existing sharing policies written against the legacy name.
+          - "cluster:admin/sample-resource/get"
           - "sampleresource:get_by_name"
           - "sampleresource:mget"
 

@@ -119,15 +119,25 @@ class ActionConfiguration {
      * Returns true if the given action is supposed to be a cluster action according to the configuration.
      */
     boolean isClusterPermission(String action) {
+        return isClusterPermission(action, Set.of());
+    }
+
+    boolean isClusterPermission(String action, Set<String> legacyNames) {
         if (this.explicitIndexActions.contains(action)) {
             return false;
         } else if (this.clusterActions.contains(action)) {
             return true;
-        } else {
-            return action.startsWith("cluster:")
-                || action.startsWith("indices:admin/template/")
-                || action.startsWith("indices:admin/index_template/");
         }
+        if (action.startsWith("cluster:")
+            || action.startsWith("indices:admin/template/")
+            || action.startsWith("indices:admin/index_template/")) {
+            return true;
+        }
+        // Preserve the permission scope of built-in actions even if a plugin declares a cluster alias.
+        if (legacyNames.isEmpty() || action.startsWith("indices:") || action.startsWith("internal:") || action.startsWith("views:")) {
+            return false;
+        }
+        return legacyNames.stream().anyMatch(name -> name.startsWith("cluster:"));
     }
 
     boolean isUniversallyDenied(String action) {

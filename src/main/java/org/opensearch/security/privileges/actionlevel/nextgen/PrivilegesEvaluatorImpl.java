@@ -271,7 +271,8 @@ public class PrivilegesEvaluatorImpl implements org.opensearch.security.privileg
             action = "cluster:monitor/point_in_time/segments/_all";
         }
 
-        if (this.actionConfiguration.isUniversallyDenied(action)) {
+        if (this.actionConfiguration.isUniversallyDenied(action)
+            || context.getActionNames(context.getAction()).stream().anyMatch(this.actionConfiguration::isUniversallyDenied)) {
             return PrivilegesEvaluatorResponse.insufficient(action).reason("The action is universally denied");
         }
 
@@ -293,7 +294,7 @@ public class PrivilegesEvaluatorImpl implements org.opensearch.security.privileg
             return result;
         }
 
-        if (isClusterPermission(action)) {
+        if (isClusterPermission(action, context.getLegacyActionNames(action))) {
             PrivilegesEvaluatorResponse result = checkClusterPermission(context, action, request);
             logPrivilegeEvaluationResult(context, result, "cluster");
             return result;
@@ -441,6 +442,11 @@ public class PrivilegesEvaluatorImpl implements org.opensearch.security.privileg
         }
 
         return presponse;
+    }
+
+    @Override
+    public boolean isClusterPermission(String action, Set<String> legacyNames) {
+        return actionConfiguration.isClusterPermission(action, legacyNames);
     }
 
     @Override

@@ -39,7 +39,7 @@ public class PermissionsApiAction extends AbstractApiAction {
                 final List<String> clusterPermissions = new ArrayList<>();
                 final List<String> indexPermissions = new ArrayList<>();
                 for (String action : registeredActions.names()) {
-                    if (evaluator.isClusterPermission(action)) {
+                    if (registeredActions.isClusterPermission(action, evaluator)) {
                         clusterPermissions.add(action);
                     } else {
                         indexPermissions.add(action);
