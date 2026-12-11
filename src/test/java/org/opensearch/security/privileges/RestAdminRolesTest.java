@@ -17,6 +17,7 @@ import java.util.Set;
 import org.junit.Test;
 
 import org.opensearch.common.settings.Settings;
+import org.opensearch.common.xcontent.XContentType;
 import org.opensearch.security.support.ConfigConstants;
 
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -59,10 +60,34 @@ public class RestAdminRolesTest {
     }
 
     @Test
-    public void isEmptyAndRoles_reflectConfiguration() {
+    public void isEmpty_reflectsConfiguration() {
         assertThat(restAdminRoles.isEmpty(), is(false));
-        assertThat(restAdminRoles.roles(), equalTo(Set.of("all_access", "custom_rest_admin")));
         assertThat(unconfigured.isEmpty(), is(true));
-        assertThat(unconfigured.roles(), equalTo(Set.of()));
+    }
+
+    @Test
+    public void roles_parsedFromYamlFlowSequence() throws Exception {
+        // How the demo installer and the test clusters in build.gradle write the setting to opensearch.yml.
+        Settings settings = Settings.builder()
+            .loadFromSource("plugins.security.restapi.roles_enabled: [\"all_access\", \"custom_rest_admin\"]", XContentType.YAML)
+            .build();
+        assertThat(new RestAdminRoles(settings).roles(), equalTo(Set.of("all_access", "custom_rest_admin")));
+    }
+
+    @Test
+    public void roles_parsedFromYamlBlockList() throws Exception {
+        Settings settings = Settings.builder()
+            .loadFromSource("plugins.security.restapi.roles_enabled:\n  - all_access\n  - custom_rest_admin\n", XContentType.YAML)
+            .build();
+        assertThat(new RestAdminRoles(settings).roles(), equalTo(Set.of("all_access", "custom_rest_admin")));
+    }
+
+    @Test
+    public void roles_parsedFromIndexedKeys() {
+        Settings settings = Settings.builder()
+            .put(ConfigConstants.SECURITY_RESTAPI_ROLES_ENABLED + ".0", "all_access")
+            .put(ConfigConstants.SECURITY_RESTAPI_ROLES_ENABLED + ".1", "custom_rest_admin")
+            .build();
+        assertThat(new RestAdminRoles(settings).roles(), equalTo(Set.of("all_access", "custom_rest_admin")));
     }
 }
