@@ -26,9 +26,7 @@ import static org.hamcrest.Matchers.is;
 public class RestAdminRolesTest {
 
     private final RestAdminRoles restAdminRoles = new RestAdminRoles(
-        Settings.builder()
-            .putList(ConfigConstants.SECURITY_RESTAPI_ROLES_ENABLED, List.of("all_access", "security_rest_api_access"))
-            .build()
+        Settings.builder().putList(ConfigConstants.SECURITY_RESTAPI_ROLES_ENABLED, List.of("all_access", "custom_rest_admin")).build()
     );
 
     private final RestAdminRoles unconfigured = new RestAdminRoles(Settings.EMPTY);
@@ -36,7 +34,7 @@ public class RestAdminRolesTest {
     @Test
     public void matches_trueWhenAnyMappedRoleIsConfigured() {
         assertThat(restAdminRoles.matches(Set.of("all_access")), is(true));
-        assertThat(restAdminRoles.matches(Set.of("readall", "security_rest_api_access")), is(true));
+        assertThat(restAdminRoles.matches(Set.of("readall", "custom_rest_admin")), is(true));
     }
 
     @Test
@@ -63,7 +61,7 @@ public class RestAdminRolesTest {
     @Test
     public void isEmptyAndRoles_reflectConfiguration() {
         assertThat(restAdminRoles.isEmpty(), is(false));
-        assertThat(restAdminRoles.roles(), equalTo(Set.of("all_access", "security_rest_api_access")));
+        assertThat(restAdminRoles.roles(), equalTo(Set.of("all_access", "custom_rest_admin")));
         assertThat(unconfigured.isEmpty(), is(true));
         assertThat(unconfigured.roles(), equalTo(Set.of()));
     }

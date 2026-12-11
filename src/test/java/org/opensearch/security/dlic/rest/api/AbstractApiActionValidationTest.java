@@ -91,7 +91,6 @@ public abstract class AbstractApiActionValidationTest {
         config.set("kibana_read_only", objectMapper.createObjectNode().put("reserved", true));
         config.set("some_hidden_role", objectMapper.createObjectNode().put("hidden", true));
         config.set("all_access", objectMapper.createObjectNode().put("static", true)); // it reserved as well
-        config.set("security_rest_api_access", objectMapper.createObjectNode().put("reserved", true));
 
         final var array = objectMapper.createArrayNode();
         restApiAdminPermissions().forEach(array::add);

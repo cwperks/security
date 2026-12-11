@@ -52,7 +52,7 @@ public class TenancyPrivateTenantEnabledTests extends SingleClusterTest {
         setup(
             Settings.EMPTY,
             new DynamicSecurityConfig(),
-            Settings.builder().put("plugins.security.restapi.roles_enabled.0", "security_rest_api_access").build(),
+            Settings.builder().put("plugins.security.restapi.roles_enabled.0", "tenancy_rest_admin").build(),
             true
         );
 
