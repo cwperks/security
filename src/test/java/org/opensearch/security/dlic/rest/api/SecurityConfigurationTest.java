@@ -40,7 +40,7 @@ public class SecurityConfigurationTest {
         final var config = objectMapper.createObjectNode();
         config.set("_meta", objectMapper.createObjectNode().put("type", CType.ROLES.toLCString()).put("config_version", 2));
         config.set("kibana_read_only", objectMapper.createObjectNode().put("reserved", true));
-        config.set("security_rest_api_access", objectMapper.createObjectNode().put("reserved", true));
+        config.set("some_reserved_role", objectMapper.createObjectNode().put("reserved", true));
         configuration = SecurityDynamicConfiguration.fromJson(objectMapper.writeValueAsString(config), CType.ROLES, 2, 1, 1);
     }
 
@@ -57,20 +57,20 @@ public class SecurityConfigurationTest {
 
     @Test
     public void testNewOrUpdatedEntity() {
-        var securityConfiguration = SecurityConfiguration.of("security_rest_api_access", configuration);
+        var securityConfiguration = SecurityConfiguration.of("some_reserved_role", configuration);
         assertTrue(securityConfiguration.entityExists());
-        assertThat(securityConfiguration.entityName(), is("security_rest_api_access"));
+        assertThat(securityConfiguration.entityName(), is("some_reserved_role"));
 
-        securityConfiguration = SecurityConfiguration.of("security_rest_api_access_v2", configuration);
+        securityConfiguration = SecurityConfiguration.of("some_reserved_role_v2", configuration);
         assertFalse(securityConfiguration.entityExists());
-        assertThat(securityConfiguration.entityName(), is("security_rest_api_access_v2"));
+        assertThat(securityConfiguration.entityName(), is("some_reserved_role_v2"));
 
         final var newRole = new RoleV7();
         newRole.setCluster_permissions(List.of("cluster:admin/opendistro/alerting/alerts/get"));
-        configuration.putCObject("security_rest_api_access_v2", newRole);
-        assertTrue(configuration.exists("security_rest_api_access_v2"));
+        configuration.putCObject("some_reserved_role_v2", newRole);
+        assertTrue(configuration.exists("some_reserved_role_v2"));
         assertFalse(securityConfiguration.entityExists());
-        assertThat(securityConfiguration.entityName(), is("security_rest_api_access_v2"));
+        assertThat(securityConfiguration.entityName(), is("some_reserved_role_v2"));
     }
 
     @Test

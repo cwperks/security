@@ -39,7 +39,7 @@ public class SystemIndexRestoreEligibilityHelperTest {
 
     private final SystemIndexRestoreEligibilityHelper helper = helper(
         Settings.builder()
-            .putList(ConfigConstants.SECURITY_RESTAPI_ROLES_ENABLED, List.of("all_access", "security_rest_api_access"))
+            .putList(ConfigConstants.SECURITY_RESTAPI_ROLES_ENABLED, List.of("all_access", "custom_rest_admin"))
             .putList(ConfigConstants.SECURITY_SYSTEM_INDICES_RESTORE_INDICES_KEY, List.of(ALERTING_CONFIG, ".opendistro-reports-*"))
             .build()
     );
@@ -63,7 +63,7 @@ public class SystemIndexRestoreEligibilityHelperTest {
     @Test
     public void isRestAdmin_trueForRestApiRole() {
         assertThat(helper.isRestAdmin(Set.of("all_access")), is(true));
-        assertThat(helper.isRestAdmin(Set.of("readall", "security_rest_api_access")), is(true));
+        assertThat(helper.isRestAdmin(Set.of("readall", "custom_rest_admin")), is(true));
     }
 
     @Test

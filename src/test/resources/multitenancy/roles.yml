@@ -2,7 +2,7 @@
 _meta:
   type: "roles"
   config_version: 2
-security_rest_api_access:
+tenancy_rest_admin:
   reserved: true
 opendistro_security_own_index:
   reserved: false
