@@ -98,7 +98,6 @@ import org.opensearch.common.settings.SettingsFilter;
 import org.opensearch.common.util.BigArrays;
 import org.opensearch.common.util.PageCacheRecycler;
 import org.opensearch.common.util.concurrent.ThreadContext;
-import org.opensearch.common.xcontent.XContentConstraints;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.action.ActionResponse;
 import org.opensearch.core.common.io.stream.NamedWriteableRegistry;
@@ -180,6 +179,7 @@ import org.opensearch.security.configuration.Salt;
 import org.opensearch.security.configuration.SecurityConfigVersionHandler;
 import org.opensearch.security.configuration.SecurityFlsDlsIndexSearcherWrapper;
 import org.opensearch.security.dlic.rest.api.Endpoint;
+import org.opensearch.security.dlic.rest.api.RegisteredActions;
 import org.opensearch.security.dlic.rest.api.SecurityRestApiActions;
 import org.opensearch.security.dlic.rest.api.ssl.CertificatesActionType;
 import org.opensearch.security.dlic.rest.api.ssl.TransportCertificatesInfoNodesAction;
@@ -325,6 +325,7 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
     private volatile ConfigurationRepository cr;
     private volatile ApiTokenRepository apiTokenRepository;
     private final RolePermissionValidator rolePermissionValidator = new RolePermissionValidator();
+    private final RegisteredActions registeredActions = new RegisteredActions();
     private volatile AdminDNs adminDns;
     private volatile ClusterService cs;
     private volatile AtomicReference<DiscoveryNode> localNode = new AtomicReference<>();
@@ -1004,7 +1005,8 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
                         rsIndexHandler,
                         resourcePluginInfo,
                         apiTokenRepository,
-                        rolePermissionValidator
+                        rolePermissionValidator,
+                        registeredActions
                     )
                 );
 
@@ -1635,7 +1637,7 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
         this.roleMapper = roleMapper;
         // Secure settings are only readable during node construction, so the keystore keys are loaded here.
         final OnBehalfOfKeys oboKeystoreKeys = OnBehalfOfKeys.load(settings, configPath);
-        tokenManager = new SecurityTokenManager(cs, threadPool, userService, roleMapper, oboKeystoreKeys);
+        tokenManager = new SecurityTokenManager(cs, threadPool, roleMapper, oboKeystoreKeys);
         apiTokenRepository = new ApiTokenRepository(localClient, clusterService);
 
         PrivilegesConfiguration privilegesConfiguration = new PrivilegesConfiguration(
@@ -1805,6 +1807,7 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
         components.add(passwordHasher);
         components.add(apiTokenRepository);
         components.add(rolePermissionValidator);
+        components.add(registeredActions);
 
         components.add(sslSettingsManager);
         if (isSslCertReloadEnabled(settings) && sslCertificatesHotReloadEnabled(settings)) {
@@ -2089,6 +2092,15 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
         settings.add(
             Setting.simpleString(
                 ConfigConstants.SECURITY_AUDIT_CONFIG_DEFAULT_PREFIX + ConfigConstants.SECURITY_AUDIT_OPENSEARCH_TYPE,
+                Property.NodeScope,
+                Property.Filtered
+            )
+        );
+        // TODO: default to true in 4.0
+        settings.add(
+            Setting.boolSetting(
+                ConfigConstants.SECURITY_AUDIT_CONFIG_DEFAULT_PREFIX + ConfigConstants.SECURITY_AUDIT_OPENSEARCH_INDEX_TEMPLATE_ENABLED,
+                false,
                 Property.NodeScope,
                 Property.Filtered
             )
@@ -2421,6 +2433,8 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
                 Property.NodeScope
             )
         );
+        // Registered in every mode, because SecurityRestApiActions registers an update consumer wherever it is built.
+        settings.add(SecuritySettings.RESTAPI_MAX_STRING_LENGTH);
 
         if (!sslConfig.isSslOnlyMode()) {
             settings.add(
@@ -2536,16 +2550,6 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
                     ConfigConstants.SECURITY_RESTAPI_PASSWORD_SCORE_BASED_VALIDATION_STRENGTH,
                     PasswordValidator.ScoreStrength.STRONG.name(),
                     PasswordValidator.ScoreStrength::fromConfiguration,
-                    Property.NodeScope,
-                    Property.Filtered
-                )
-            );
-            settings.add(
-                Setting.intSetting(
-                    ConfigConstants.SECURITY_RESTAPI_MAX_STRING_LENGTH,
-                    ConfigConstants.SECURITY_RESTAPI_MAX_STRING_LENGTH_DEFAULT,
-                    1,
-                    XContentConstraints.DEFAULT_MAX_STRING_LEN,
                     Property.NodeScope,
                     Property.Filtered
                 )
