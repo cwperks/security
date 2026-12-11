@@ -75,7 +75,7 @@ public abstract class RuntimeOptimizedActionPrivileges implements ActionPrivileg
 
     @Override
     public PrivilegesEvaluatorResponse hasClusterPrivilege(PrivilegesEvaluationContext context, String action) {
-        Set<String> names = context.getActionNames(action);
+        Set<String> names = context.getClusterActionNames(action);
         return names.size() == 1 ? cluster.providesPrivilege(context, action) : cluster.providesAnyPrivilege(context, names);
     }
 

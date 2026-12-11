@@ -47,7 +47,7 @@ public class GetResourceTransportAction extends HandledTransportAction<GetResour
 
     @Inject
     public GetResourceTransportAction(TransportService transportService, ActionFilters actionFilters, PluginClient pluginClient) {
-        super(GetResourceAction.NAME, transportService, actionFilters, GetResourceRequest::new);
+        super(GetResourceAction.INSTANCE, transportService, actionFilters, GetResourceRequest::new);
         this.pluginClient = pluginClient;
     }
 

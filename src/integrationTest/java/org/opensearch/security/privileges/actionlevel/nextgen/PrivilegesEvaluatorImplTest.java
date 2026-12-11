@@ -108,6 +108,40 @@ public class PrivilegesEvaluatorImplTest {
     }
 
     @Test
+    public void denyOnRegisteredAliasStillAppliesWhenPermissionIsMapped() throws Exception {
+        String action = "reports:get";
+        String legacyName = "cluster:allowed/legacy";
+        String mappedPermission = "cluster:allowed/mapped";
+        PrivilegesEvaluatorImpl subject = createSubject(
+            Settings.builder()
+                .putList(ActionConfiguration.MAP_ACTION_NAMES.getKey(), action + ">" + mappedPermission)
+                .putList(ActionConfiguration.UNIVERSALLY_DENIED_ACTIONS.getKey(), legacyName)
+                .build()
+        );
+        var context = Mockito.spy(ctx().actionPrivileges(subject.getActionPrivileges()).roles("test_role").action(action).get());
+        when(context.getActionNames(action)).thenReturn(Set.of(action, legacyName));
+
+        assertThat(subject.evaluate(context), isForbidden(reason("The action is universally denied")));
+    }
+
+    @Test
+    public void legacyClusterNameDoesNotReclassifyAnIndexAction() throws Exception {
+        PrivilegesEvaluatorImpl subject = createSubject(Settings.EMPTY);
+        PrivilegesEvaluationContext context = Mockito.spy(
+            ctx().actionPrivileges(subject.getActionPrivileges())
+                .roles("test_role")
+                .action(SearchAction.NAME)
+                .request(new SearchRequest("index_a1"))
+                .get()
+        );
+        Set<String> names = Set.of(SearchAction.NAME, "cluster:allowed/legacy_search");
+        when(context.getActionNames(SearchAction.NAME)).thenReturn(names);
+        when(context.getClusterActionNames(SearchAction.NAME)).thenReturn(names);
+
+        assertThat(subject.evaluate(context), isForbidden());
+    }
+
+    @Test
     public void evaluate_serviceAccountUserDenied() throws Exception {
         PrivilegesEvaluatorImpl subject = createSubject(Settings.EMPTY);
         assertThat(

@@ -118,6 +118,18 @@ public class PrivilegesEvaluationContext {
         return ImmutableSet.<String>builder().add(action).addAll(actionRequestMetadata.legacyActionNames()).build();
     }
 
+    /**
+     * Cluster permission compatibility applies to legacy cluster names for this operation.
+     */
+    public Set<String> getClusterActionNames(String permission) {
+        if (!action.equals(permission) || actionRequestMetadata == null || actionRequestMetadata.legacyActionNames().isEmpty()) {
+            return Set.of(permission);
+        }
+        ImmutableSet.Builder<String> names = ImmutableSet.<String>builder().add(permission);
+        actionRequestMetadata.legacyActionNames().stream().filter(name -> name.startsWith("cluster:")).forEach(names::add);
+        return names.build();
+    }
+
     public User getUser() {
         return user;
     }

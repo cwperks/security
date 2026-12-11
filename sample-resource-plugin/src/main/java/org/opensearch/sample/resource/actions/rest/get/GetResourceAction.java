@@ -8,6 +8,8 @@
 
 package org.opensearch.sample.resource.actions.rest.get;
 
+import java.util.Set;
+
 import org.opensearch.action.ActionType;
 
 /**
@@ -23,7 +25,9 @@ public class GetResourceAction extends ActionType<GetResourceResponse> {
      */
     public static final String NAME = "sampleresource:get";
 
+    private static final String LEGACY_NAME = "cluster:admin/sample-resource/get";
+
     private GetResourceAction() {
-        super(NAME, GetResourceResponse::new);
+        super(NAME, GetResourceResponse::new, Set.of(LEGACY_NAME));
     }
 }

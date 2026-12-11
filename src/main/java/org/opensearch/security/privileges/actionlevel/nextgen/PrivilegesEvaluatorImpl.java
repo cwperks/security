@@ -77,6 +77,7 @@ import org.opensearch.security.support.WildcardMatcher;
 import org.opensearch.security.user.User;
 import org.opensearch.tasks.Task;
 import org.opensearch.threadpool.ThreadPool;
+import org.opensearch.transport.TransportService;
 
 import static org.opensearch.security.support.ConfigConstants.OPENSEARCH_SECURITY_DLS_REQUEST_HEADERS;
 
@@ -271,7 +272,8 @@ public class PrivilegesEvaluatorImpl implements org.opensearch.security.privileg
             action = "cluster:monitor/point_in_time/segments/_all";
         }
 
-        if (context.getActionNames(action).stream().anyMatch(this.actionConfiguration::isUniversallyDenied)) {
+        if (this.actionConfiguration.isUniversallyDenied(action)
+            || context.getActionNames(context.getAction()).stream().anyMatch(this.actionConfiguration::isUniversallyDenied)) {
             return PrivilegesEvaluatorResponse.insufficient(action).reason("The action is universally denied");
         }
 
@@ -293,7 +295,7 @@ public class PrivilegesEvaluatorImpl implements org.opensearch.security.privileg
             return result;
         }
 
-        if (context.getActionNames(action).stream().anyMatch(this::isClusterPermission)) {
+        if (isClusterPermission(context, action)) {
             PrivilegesEvaluatorResponse result = checkClusterPermission(context, action, request);
             logPrivilegeEvaluationResult(context, result, "cluster");
             return result;
@@ -302,6 +304,17 @@ public class PrivilegesEvaluatorImpl implements org.opensearch.security.privileg
             logPrivilegeEvaluationResult(context, result, "index");
             return result;
         }
+    }
+
+    private boolean isClusterPermission(PrivilegesEvaluationContext context, String action) {
+        if (isClusterPermission(action)) {
+            return true;
+        }
+        // Preserve cluster authorization for actions renamed into a plugin namespace.
+        // A legacy cluster name must not reclassify a built-in index action.
+        return !action.startsWith("indices:")
+            && !TransportService.isValidActionName(action)
+            && context.getActionNames(action).stream().anyMatch(name -> name.startsWith("cluster:"));
     }
 
     PrivilegesEvaluatorResponse checkClusterPermission(PrivilegesEvaluationContext context, String action, ActionRequest request) {
