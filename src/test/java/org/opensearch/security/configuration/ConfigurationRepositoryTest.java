@@ -20,9 +20,13 @@ import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeoutException;
 
-import org.junit.Before;
-import org.junit.Test;
-import org.junit.runner.RunWith;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.util.ClearSystemProperty;
+import org.junit.jupiter.api.util.RestoreSystemProperties;
+import org.junit.jupiter.api.util.SetSystemProperty;
 
 import org.opensearch.OpenSearchException;
 import org.opensearch.action.admin.cluster.health.ClusterHealthRequest;
@@ -74,7 +78,7 @@ import org.opensearch.transport.client.IndicesAdminClient;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.Mockito;
-import org.mockito.junit.MockitoJUnitRunner;
+import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.stubbing.OngoingStubbing;
 import tools.jackson.databind.InjectableValues;
 
@@ -88,7 +92,8 @@ import static org.hamcrest.Matchers.sameInstance;
 import static org.opensearch.security.support.ConfigConstants.OPENDISTRO_SECURITY_DEFAULT_CONFIG_INDEX;
 import static org.opensearch.security.support.ConfigConstants.SECURITY_ALLOW_DEFAULT_INIT_SECURITYINDEX;
 import static org.opensearch.security.support.ConfigConstants.SECURITY_ALLOW_DEFAULT_INIT_USE_CLUSTER_STATE;
-import static org.junit.Assert.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.any;
@@ -103,7 +108,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
-@RunWith(MockitoJUnitRunner.class)
+@ExtendWith(MockitoExtension.class)
 public class ConfigurationRepositoryTest {
 
     @Mock
@@ -147,7 +152,7 @@ public class ConfigurationRepositoryTest {
 
     private static final String TEST_CONFIG_DIR = "./src/test/resources";
 
-    @Before
+    @BeforeEach
     public void setUp() {
         Settings settings = Settings.builder()
             .put("node.name", SecurityInterceptorTests.class.getSimpleName())
@@ -156,30 +161,37 @@ public class ConfigurationRepositoryTest {
 
         threadPool = new ThreadPool(settings);
 
+        // Tests exercise different subsets of the shared cluster state and client defaults.
+        var defaults = Mockito.lenient();
         final var previousState = mock(ClusterState.class);
         final var previousDiscoveryNodes = mock(DiscoveryNodes.class);
-        when(previousState.nodes()).thenReturn(previousDiscoveryNodes);
-        when(event.previousState()).thenReturn(previousState);
+        defaults.when(previousState.nodes()).thenReturn(previousDiscoveryNodes);
+        defaults.when(event.previousState()).thenReturn(previousState);
 
         final var newState = mock(ClusterState.class);
-        when(event.state()).thenReturn(newState);
-        when(event.state().metadata()).thenReturn(mock(Metadata.class));
+        defaults.when(event.state()).thenReturn(newState);
+        defaults.when(event.state().metadata()).thenReturn(mock(Metadata.class));
 
-        when(event.state().custom(SecurityMetadata.TYPE)).thenReturn(null);
+        defaults.when(event.state().custom(SecurityMetadata.TYPE)).thenReturn(null);
 
         // Cluster Mocks
-        when(clusterService.state()).thenReturn(clusterState);
-        when(clusterService.localNode()).thenReturn(discoveryNode);
-        when(clusterState.blocks()).thenReturn(clusterBlocks);
-        when(clusterState.metadata()).thenReturn(metadata);
-        when(metadata.index(ConfigConstants.OPENDISTRO_SECURITY_DEFAULT_CONFIG_INDEX)).thenReturn(securityIndexMetadata);
+        defaults.when(clusterService.state()).thenReturn(clusterState);
+        defaults.when(clusterService.localNode()).thenReturn(discoveryNode);
+        defaults.when(clusterState.blocks()).thenReturn(clusterBlocks);
+        defaults.when(clusterState.metadata()).thenReturn(metadata);
+        defaults.when(metadata.index(ConfigConstants.OPENDISTRO_SECURITY_DEFAULT_CONFIG_INDEX)).thenReturn(securityIndexMetadata);
 
-        when(securityIndexMetadata.mapping()).thenReturn(securityIndexMappingMetadata);
+        defaults.when(securityIndexMetadata.mapping()).thenReturn(securityIndexMappingMetadata);
 
         // Client mocks
-        when(localClient.admin()).thenReturn(adminClient);
-        when(adminClient.cluster()).thenReturn(clusterAdminClient);
-        when(adminClient.indices()).thenReturn(indicesAdminClient);
+        defaults.when(localClient.admin()).thenReturn(adminClient);
+        defaults.when(adminClient.cluster()).thenReturn(clusterAdminClient);
+        defaults.when(adminClient.indices()).thenReturn(indicesAdminClient);
+    }
+
+    @AfterEach
+    void tearDown() {
+        threadPool.shutdown();
     }
 
     private ConfigurationRepository createConfigurationRepository(Settings settings) {
@@ -251,60 +263,49 @@ public class ConfigurationRepositoryTest {
     }
 
     @Test
+    @SetSystemProperty(key = "security.default_init.dir", value = TEST_CONFIG_DIR)
     public void initOnNodeStart_installDefaultConfigSuccess() throws InterruptedException, TimeoutException {
-        // Backup original system property if exists
-        String originalProperty = System.getProperty("security.default_init.dir");
-        try {
-            // Required for ComplianceConfig in audit.yml to work
-            setupObjectMapperInjectables();
+        // Required for ComplianceConfig in audit.yml to work
+        setupObjectMapperInjectables();
 
-            Settings settings = Settings.builder()
-                .put(SECURITY_ALLOW_DEFAULT_INIT_SECURITYINDEX, true)
-                .put("path.home", TEST_CONFIG_DIR)
-                .put(ConfigConstants.SECURITY_UNSUPPORTED_DELAY_INITIALIZATION_SECONDS, 1)
-                .build();
-            System.setProperty("security.default_init.dir", TEST_CONFIG_DIR);
-            ConfigurationRepository configRepository = createConfigurationRepository(settings);
-            configRepository.setDynamicConfigFactory(dynamicConfigFactory);
+        Settings settings = Settings.builder()
+            .put(SECURITY_ALLOW_DEFAULT_INIT_SECURITYINDEX, true)
+            .put("path.home", TEST_CONFIG_DIR)
+            .put(ConfigConstants.SECURITY_UNSUPPORTED_DELAY_INITIALIZATION_SECONDS, 1)
+            .build();
+        ConfigurationRepository configRepository = createConfigurationRepository(settings);
+        configRepository.setDynamicConfigFactory(dynamicConfigFactory);
 
-            setupConfigurationLoaderMock(configurationLoaderSecurity7, CType.values());
+        setupConfigurationLoaderMock(configurationLoaderSecurity7, CType.values());
 
-            // Cluster Status mocks
-            when(clusterBlocks.hasGlobalBlockWithStatus(RestStatus.SERVICE_UNAVAILABLE)).thenReturn(false);
+        // Cluster Status mocks
+        when(clusterBlocks.hasGlobalBlockWithStatus(RestStatus.SERVICE_UNAVAILABLE)).thenReturn(false);
 
-            // Node mocks
-            when(discoveryNode.getName()).thenReturn("node1");
+        // Node mocks
+        when(discoveryNode.getName()).thenReturn("node1");
 
-            CreateIndexResponse createIndexResponse = new CreateIndexResponse(true, true, ".opendistro_security");
+        CreateIndexResponse createIndexResponse = new CreateIndexResponse(true, true, ".opendistro_security");
 
-            ClusterHealthResponse clusterHealthResponse = mock(ClusterHealthResponse.class);
+        ClusterHealthResponse clusterHealthResponse = mock(ClusterHealthResponse.class);
 
-            IndexResponse indexResponse = mock(IndexResponse.class);
+        IndexResponse indexResponse = mock(IndexResponse.class);
 
-            when(indicesAdminClient.create(any(CreateIndexRequest.class))).thenReturn(
-                getCreateIndexResponsePlainActionFuture(createIndexResponse)
-            );
-            when(clusterAdminClient.health(any(ClusterHealthRequest.class))).thenReturn(
-                getClusterHealthResponsePlainActionFuture(clusterHealthResponse)
-            );
-            when(localClient.index(any(IndexRequest.class))).thenReturn(getIndexResponsePlainActionFuture(indexResponse));
+        when(indicesAdminClient.create(any(CreateIndexRequest.class))).thenReturn(
+            getCreateIndexResponsePlainActionFuture(createIndexResponse)
+        );
+        when(clusterAdminClient.health(any(ClusterHealthRequest.class))).thenReturn(
+            getClusterHealthResponsePlainActionFuture(clusterHealthResponse)
+        );
+        when(localClient.index(any(IndexRequest.class))).thenReturn(getIndexResponsePlainActionFuture(indexResponse));
 
-            setupIndexResponseForDefaultConfig(indexResponse);
+        setupIndexResponseForDefaultConfig(indexResponse);
 
-            when(dynamicConfigFactory.isInitialized()).thenReturn(false, true);
+        when(dynamicConfigFactory.isInitialized()).thenReturn(false, true);
 
-            configRepository.initOnNodeStart().join();
+        configRepository.initOnNodeStart().join();
 
-            verify(clusterBlocks, times(1)).hasGlobalBlockWithStatus(RestStatus.SERVICE_UNAVAILABLE);
-            verify(indexResponse, times(CType.values().size())).getId();
-        } finally {
-            // Cleanup: Reset system property to original state
-            if (originalProperty != null) {
-                System.setProperty("security.default_init.dir", originalProperty);
-            } else {
-                System.clearProperty("security.default_init.dir");
-            }
-        }
+        verify(clusterBlocks, times(1)).hasGlobalBlockWithStatus(RestStatus.SERVICE_UNAVAILABLE);
+        verify(indexResponse, times(CType.values().size())).getId();
     }
 
     @Test
@@ -377,8 +378,8 @@ public class ConfigurationRepositoryTest {
     }
 
     @Test
+    @SetSystemProperty(key = "security.default_init.dir", value = ".")
     public void testInitSecurityIndex_shouldCreateIndexAndUploadConfiguration() throws Exception {
-        System.setProperty("security.default_init.dir", Path.of(".").toString());
         ConfigurationRepository configRepository = createConfigurationRepository(Settings.EMPTY);
 
         doAnswer(invocation -> {
@@ -406,8 +407,8 @@ public class ConfigurationRepositoryTest {
     }
 
     @Test
+    @SetSystemProperty(key = "security.default_init.dir", value = ".")
     public void testInitSecurityIndex_shouldUploadConfigIfIndexCreated() throws Exception {
-        System.setProperty("security.default_init.dir", Path.of(".").toString());
 
         doAnswer(invocation -> {
             @SuppressWarnings("unchecked")
@@ -460,33 +461,22 @@ public class ConfigurationRepositoryTest {
     }
 
     @Test
+    @RestoreSystemProperties
     public void testGetConfigDirectory_WithSystemProperty() {
-        // Backup original system property if exists
-        String originalProperty = System.getProperty("security.default_init.dir");
-        try {
-            // Create platform-independent path
-            Path testPath = Path.of("test", "path");
-            System.setProperty("security.default_init.dir", testPath.toString());
+        // Create platform-independent path
+        Path testPath = Path.of("test", "path");
+        System.setProperty("security.default_init.dir", testPath.toString());
 
-            ConfigurationRepository configRepository = createConfigurationRepository(Settings.EMPTY);
-            String result = configRepository.getConfigDirectory();
+        ConfigurationRepository configRepository = createConfigurationRepository(Settings.EMPTY);
+        String result = configRepository.getConfigDirectory();
 
-            String expectedPath = testPath.toString() + File.separator;
-            assertThat(result, is(expectedPath));
-        } finally {
-            // Cleanup: Reset system property to original state
-            if (originalProperty != null) {
-                System.setProperty("security.default_init.dir", originalProperty);
-            } else {
-                System.clearProperty("security.default_init.dir");
-            }
-        }
+        String expectedPath = testPath.toString() + File.separator;
+        assertThat(result, is(expectedPath));
     }
 
     @Test
+    @ClearSystemProperty(key = "security.default_init.dir")
     public void testGetConfigDirectory_WithoutSystemProperty() {
-        System.clearProperty("security.default_init.dir");
-
         String basePathString = System.getProperty("os.name").toLowerCase().contains("win")
             ? "C:\\config\\base\\path"
             : "/config/base/path";
@@ -546,35 +536,35 @@ public class ConfigurationRepositoryTest {
         assertThat(result.size(), is(CType.values().size()));
     }
 
-    @Test(expected = OpenSearchException.class)
+    @Test
     public void getConfigurationsFromIndex_Partial() throws InterruptedException, TimeoutException {
         Settings settings = Settings.builder().build();
         ConfigurationRepository configurationRepository = createConfigurationRepository(settings);
         setupConfigurationLoaderMock(configurationLoaderSecurity7, Set.of(CType.CONFIG));
 
-        configurationRepository.getConfigurationsFromIndex(CType.values(), false);
+        assertThrows(OpenSearchException.class, () -> configurationRepository.getConfigurationsFromIndex(CType.values(), false));
     }
 
-    @Test(expected = OpenSearchException.class)
+    @Test
     public void getConfigurationsFromIndex_NoResult() throws InterruptedException, TimeoutException {
         Settings settings = Settings.builder().build();
         ConfigurationRepository configurationRepository = createConfigurationRepository(settings);
         setupConfigurationLoaderMock(configurationLoaderSecurity7, Set.of());
 
-        configurationRepository.getConfigurationsFromIndex(CType.values(), false, false);
+        assertThrows(OpenSearchException.class, () -> configurationRepository.getConfigurationsFromIndex(CType.values(), false, false));
     }
 
-    @Test(expected = OpenSearchException.class)
+    @Test
     public void getConfigurationsFromIndex_existingSecurityIndexMetadataNull_NoResult() throws InterruptedException, TimeoutException {
         Settings settings = Settings.builder().build();
         ConfigurationRepository configurationRepository = createConfigurationRepository(settings);
         setupConfigurationLoaderMock(configurationLoaderSecurity7, Set.of());
         when(metadata.index(OPENDISTRO_SECURITY_DEFAULT_CONFIG_INDEX)).thenReturn(null);
 
-        configurationRepository.getConfigurationsFromIndex(CType.values(), false, false);
+        assertThrows(OpenSearchException.class, () -> configurationRepository.getConfigurationsFromIndex(CType.values(), false, false));
     }
 
-    @Test(expected = OpenSearchException.class)
+    @Test
     public void getConfigurationsFromIndex_existingSecurityIndexMappingMetaDataNull_NoResult() throws InterruptedException,
         TimeoutException {
         Settings settings = Settings.builder().build();
@@ -582,7 +572,7 @@ public class ConfigurationRepositoryTest {
         setupConfigurationLoaderMock(configurationLoaderSecurity7, Set.of());
         when(securityIndexMetadata.mapping()).thenReturn(null);
 
-        configurationRepository.getConfigurationsFromIndex(CType.values(), false, false);
+        assertThrows(OpenSearchException.class, () -> configurationRepository.getConfigurationsFromIndex(CType.values(), false, false));
     }
 
     @Test
