@@ -89,6 +89,7 @@ opensearch_version = System.getProperty("opensearch.version", "3.8.0-SNAPSHOT")
 ### Unit Tests
 
 - Located in `src/test/`
+- Unit tests run on the JUnit Platform. Use Jupiter for standalone tests (see `ConfigurationRepositoryTest`). Existing JUnit 4 tests, including those that extend `LuceneTestCase`, run through Vintage. Keep JUnit 4 annotations on classes that depend on its runners or rules.
 - Run with: `./gradlew test`
 - HTML results: `build/reports/tests/test/index.html`
 - Run a specific test:

@@ -267,6 +267,7 @@ tasks.register('copyExtraTestResources', Copy) {
 }
 
 def setCommonTestConfig(Test task) {
+    task.useJUnitPlatform()
     task.testClassesDirs = sourceSets.test.output.classesDirs
     task.classpath = sourceSets.test.runtimeClasspath
 
@@ -843,8 +844,15 @@ dependencies {
     testImplementation "org.apache.kafka:kafka-test-common-internal-api:${kafka_version}"
     testImplementation "org.apache.kafka:kafka-transaction-coordinator:${kafka_version}"
     testImplementation 'commons-validator:commons-validator:1.11.0'
-    testImplementation 'org.junit.jupiter:junit-jupiter:5.14.5'
-    testImplementation 'org.junit.jupiter:junit-jupiter-api:5.14.4'
+    def junitVersion = "6.1.3"
+    testImplementation "org.junit.jupiter:junit-jupiter-api:${junitVersion}"
+    testImplementation 'org.mockito:mockito-junit-jupiter:5.24.0'
+    testImplementation "org.junit.platform:junit-platform-commons:${junitVersion}"
+    testImplementation "org.opentest4j:opentest4j:1.3.0"
+    testRuntimeOnly "org.junit.jupiter:junit-jupiter-engine:${junitVersion}"
+    testRuntimeOnly "org.junit.platform:junit-platform-engine:${junitVersion}"
+    testRuntimeOnly "org.junit.platform:junit-platform-launcher:${junitVersion}"
+    testRuntimeOnly "org.junit.vintage:junit-vintage-engine:${junitVersion}"
     testImplementation('org.awaitility:awaitility:4.3.0') {
         exclude(group: 'org.hamcrest', module: 'hamcrest')
     }
