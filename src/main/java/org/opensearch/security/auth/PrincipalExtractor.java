@@ -17,24 +17,34 @@
 package org.opensearch.security.auth;
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
 
 import org.opensearch.common.util.concurrent.ThreadContext;
-import org.opensearch.core.common.Strings;
 import org.opensearch.rule.attribute_extractor.AttributeExtractor;
 import org.opensearch.rule.autotagging.Attribute;
-import org.opensearch.security.support.ConfigConstants;
+import org.opensearch.security.privileges.PrivilegesEvaluationContext;
 import org.opensearch.threadpool.ThreadPool;
 
 /**
  * This class extracts the principal (username and roles) from a request
  */
 public class PrincipalExtractor implements AttributeExtractor<String> {
+    private static final String PRINCIPAL_TRANSIENT = "_opendistro_security_wlm_principal";
+
     private final ThreadPool threadPool;
 
     public PrincipalExtractor(ThreadPool threadPool) {
         this.threadPool = threadPool;
+    }
+
+    /** A nested action must not reuse a parent's principal if it bypasses privilege evaluation. */
+    public static ThreadContext.StoredContext stashPrincipal(ThreadContext threadContext) {
+        return threadContext.newStoredContext(true, List.of(PRINCIPAL_TRANSIENT));
+    }
+
+    public static void setPrincipal(ThreadContext threadContext, PrivilegesEvaluationContext context) {
+        threadContext.putTransient(PRINCIPAL_TRANSIENT, new Principal(context.getUser().getName(), Set.copyOf(context.getMappedRoles())));
     }
 
     @Override
@@ -44,50 +54,17 @@ public class PrincipalExtractor implements AttributeExtractor<String> {
 
     @Override
     public Iterable<String> extract() {
-        ThreadContext threadContext = threadPool.getThreadContext();
-        String userStr = threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER_INFO_THREAD_CONTEXT);
-        UserPrincipalInfo userPrincipalInfo = parse(userStr);
-        List<String> principals = new ArrayList<>();
-        if (userPrincipalInfo != null) {
-            principals.add(String.join("|", PrincipalAttribute.USERNAME, userPrincipalInfo.getUserName()));
-            for (String role : userPrincipalInfo.getRoles()) {
-                principals.add(String.join("|", PrincipalAttribute.ROLE, role));
-            }
-        }
-        return principals;
-    }
-
-    /**
-     * Parses a user string into {@link UserPrincipalInfo}.
-     * User String format must be pipe separated as : user_name|backendrole1,backendrole2|roles1,role2|tenant|tenantAccess|base64-encoded(serialized(custom atttributes))
-     * @param userString
-     */
-    @SuppressWarnings("unchecked")
-    private UserPrincipalInfo parse(final String userString) {
-        if (Strings.isNullOrEmpty(userString)) {
-            return null;
+        Principal principal = threadPool.getThreadContext().getTransient(PRINCIPAL_TRANSIENT);
+        if (principal == null) {
+            return List.of();
         }
 
-        String[] strs = userString.split("(?<!\\\\)\\|");
-        if ((strs.length == 0) || (Strings.isNullOrEmpty(strs[0]))) {
-            return null;
+        List<String> values = new ArrayList<>(1 + principal.mappedRoles().size());
+        values.add(String.join("|", PrincipalAttribute.USERNAME, principal.username()));
+        for (String role : principal.mappedRoles()) {
+            values.add(String.join("|", PrincipalAttribute.ROLE, role));
         }
-
-        String userName = unescapePipe(strs[0].trim());
-        List<String> roles = new ArrayList<>();
-
-        if ((strs.length > 2) && !Strings.isNullOrEmpty(strs[2])) {
-            roles.addAll(Arrays.stream(strs[2].split(",")).map(this::unescapePipe).toList());
-        }
-
-        return new UserPrincipalInfo(userName, roles);
-    }
-
-    private String unescapePipe(String input) {
-        if (input == null) {
-            return "";
-        }
-        return input.replace("\\|", "|");
+        return values;
     }
 
     @Override
@@ -95,24 +72,6 @@ public class PrincipalExtractor implements AttributeExtractor<String> {
         return LogicalOperator.OR;
     }
 
-    /**
-     * Holds parsed user information (username and roles).
-     */
-    public static class UserPrincipalInfo {
-        private final String userName;
-        private final List<String> roles;
-
-        public UserPrincipalInfo(String userName, List<String> roles) {
-            this.userName = userName;
-            this.roles = List.copyOf(roles);
-        }
-
-        public String getUserName() {
-            return userName;
-        }
-
-        public List<String> getRoles() {
-            return roles;
-        }
+    private record Principal(String username, Set<String> mappedRoles) {
     }
 }

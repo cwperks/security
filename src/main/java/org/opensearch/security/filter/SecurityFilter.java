@@ -83,6 +83,7 @@ import org.opensearch.security.action.simulate.PermissionCheckResponse;
 import org.opensearch.security.action.whoami.WhoAmIAction;
 import org.opensearch.security.auditlog.AuditLog;
 import org.opensearch.security.auditlog.AuditLog.Origin;
+import org.opensearch.security.auth.PrincipalExtractor;
 import org.opensearch.security.auth.RolesInjector;
 import org.opensearch.security.auth.UserInjector;
 import org.opensearch.security.compliance.ComplianceConfig;
@@ -185,7 +186,7 @@ public class SecurityFilter implements ActionFilter {
         ActionListener<Response> listener,
         ActionFilterChain<Request, Response> chain
     ) {
-        try (StoredContext ctx = threadPool.getThreadContext().newStoredContext(true)) {
+        try (StoredContext ctx = PrincipalExtractor.stashPrincipal(threadPool.getThreadContext())) {
             org.apache.logging.log4j.ThreadContext.clearAll();
             apply0(task, action, request, actionRequestMetadata, listener, chain);
         }
@@ -401,6 +402,7 @@ public class SecurityFilter implements ActionFilter {
 
             PrivilegesEvaluationContext context = eval.createContext(user, action, request, actionRequestMetadata, task);
             this.threadContextUserInfo.setUserInfoInThreadContext(context);
+            PrincipalExtractor.setPrincipal(threadContext, context);
 
             User finalUser = user;
             Consumer<PrivilegesEvaluatorResponse> handleUnauthorized = response -> {

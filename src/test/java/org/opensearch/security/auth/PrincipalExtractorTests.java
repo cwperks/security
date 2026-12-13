@@ -8,9 +8,9 @@
 
 package org.opensearch.security.auth;
 
-import java.util.List;
-import java.util.stream.StreamSupport;
+import java.util.concurrent.TimeUnit;
 
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 
@@ -35,12 +35,16 @@ public class PrincipalExtractorTests {
         threadPool = new ThreadPool(Settings.builder().put(Node.NODE_NAME_SETTING.getKey(), "name").build());
     }
 
+    @After
+    public void tearDown() {
+        assertTrue(ThreadPool.terminate(threadPool, 10, TimeUnit.SECONDS));
+    }
+
     @Test
     public void testGetAttribute() {
         PrincipalExtractor extractor = new PrincipalExtractor(threadPool);
         Attribute attribute = extractor.getAttribute();
         assertEquals(PrincipalAttribute.PRINCIPAL, attribute);
-        threadPool.shutdown();
     }
 
     @Test
@@ -50,15 +54,11 @@ public class PrincipalExtractorTests {
     }
 
     @Test
-    public void testExtractWithUser() {
+    public void testLegacyUserInfoAloneDoesNotSupplyPrincipal() {
         ThreadContext threadContext = threadPool.getThreadContext();
         threadContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_USER_INFO_THREAD_CONTEXT, "alice||all_access|");
         PrincipalExtractor extractor = new PrincipalExtractor(threadPool);
-        Iterable<String> principalIter = extractor.extract();
-        List<String> principals = StreamSupport.stream(principalIter.spliterator(), false).toList();
-        assertTrue(principals.contains("username|alice"));
-        assertTrue(principals.contains("role|all_access"));
-        assertEquals(2, principals.size());
+        assertFalse(extractor.extract().iterator().hasNext());
     }
 
     @Test
