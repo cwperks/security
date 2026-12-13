@@ -19,32 +19,25 @@ package org.opensearch.security.auth;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
+import java.util.function.Function;
 
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.rule.attribute_extractor.AttributeExtractor;
 import org.opensearch.rule.autotagging.Attribute;
-import org.opensearch.security.privileges.PrivilegesEvaluationContext;
+import org.opensearch.security.support.ConfigConstants;
+import org.opensearch.security.user.User;
 import org.opensearch.threadpool.ThreadPool;
 
 /**
  * This class extracts the principal (username and roles) from a request
  */
 public class PrincipalExtractor implements AttributeExtractor<String> {
-    private static final String PRINCIPAL_TRANSIENT = "_opendistro_security_wlm_principal";
-
     private final ThreadPool threadPool;
+    private final Function<User, Set<String>> mappedRolesResolver;
 
-    public PrincipalExtractor(ThreadPool threadPool) {
+    public PrincipalExtractor(ThreadPool threadPool, Function<User, Set<String>> mappedRolesResolver) {
         this.threadPool = threadPool;
-    }
-
-    /** A nested action must not reuse a parent's principal if it bypasses privilege evaluation. */
-    public static ThreadContext.StoredContext stashPrincipal(ThreadContext threadContext) {
-        return threadContext.newStoredContext(true, List.of(PRINCIPAL_TRANSIENT));
-    }
-
-    public static void setPrincipal(ThreadContext threadContext, PrivilegesEvaluationContext context) {
-        threadContext.putTransient(PRINCIPAL_TRANSIENT, new Principal(context.getUser().getName(), Set.copyOf(context.getMappedRoles())));
+        this.mappedRolesResolver = mappedRolesResolver;
     }
 
     @Override
@@ -54,14 +47,16 @@ public class PrincipalExtractor implements AttributeExtractor<String> {
 
     @Override
     public Iterable<String> extract() {
-        Principal principal = threadPool.getThreadContext().getTransient(PRINCIPAL_TRANSIENT);
-        if (principal == null) {
+        ThreadContext threadContext = threadPool.getThreadContext();
+        User user = threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER);
+        if (user == null) {
             return List.of();
         }
 
-        List<String> values = new ArrayList<>(1 + principal.mappedRoles().size());
-        values.add(String.join("|", PrincipalAttribute.USERNAME, principal.username()));
-        for (String role : principal.mappedRoles()) {
+        Set<String> mappedRoles = mappedRolesResolver.apply(user);
+        List<String> values = new ArrayList<>(1 + mappedRoles.size());
+        values.add(String.join("|", PrincipalAttribute.USERNAME, user.getName()));
+        for (String role : mappedRoles) {
             values.add(String.join("|", PrincipalAttribute.ROLE, role));
         }
         return values;
@@ -70,8 +65,5 @@ public class PrincipalExtractor implements AttributeExtractor<String> {
     @Override
     public LogicalOperator getLogicalOperator() {
         return LogicalOperator.OR;
-    }
-
-    private record Principal(String username, Set<String> mappedRoles) {
     }
 }

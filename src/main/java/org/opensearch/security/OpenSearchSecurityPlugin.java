@@ -2966,6 +2966,11 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
         return Optional.of(evaluator.isInterClusterRequest(null, localCerts, peerCerts, principal));
     }
 
+    /** Resolves mapped roles for WLM using the active evaluator and current caller address. */
+    public Set<String> getMappedSecurityRoles(User user) {
+        return privilegesConfiguration.privilegesEvaluator().createContext(user, null).getMappedRoles();
+    }
+
     @Override
     public void loadExtensions(ExtensionLoader loader) {
         // discover & register resource-sharing extensions and their types
