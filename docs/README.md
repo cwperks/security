@@ -6,6 +6,7 @@ Public configuration and usage documentation belongs on [docs.opensearch.org](ht
 - [Developer guide](DEVELOPER_GUIDE.md)
 - [Developing with Docker](DEVELOPING_WITH_DOCKER.md)
 - [Architecture](ARCHITECTURE.md)
+- [How DLS, FLS and field masking work](DLS_FLS.md)
 - [REST authorization for plugins](REST_AUTHZ_FOR_PLUGINS.md)
 - [Resource sharing and access control](RESOURCE_SHARING_AND_ACCESS_CONTROL.md)
 - [Triaging](TRIAGING.md)

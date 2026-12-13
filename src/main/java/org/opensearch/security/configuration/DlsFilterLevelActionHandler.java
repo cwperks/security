@@ -56,19 +56,16 @@ import org.opensearch.index.query.ConstantScoreQueryBuilder;
 import org.opensearch.index.query.QueryBuilder;
 import org.opensearch.index.query.QueryBuilderVisitor;
 import org.opensearch.index.query.QueryBuilders;
-import org.opensearch.index.query.TermsQueryBuilder;
 import org.opensearch.index.seqno.SequenceNumbers;
 import org.opensearch.indices.IndicesService;
 import org.opensearch.script.mustache.MultiSearchTemplateAction;
 import org.opensearch.script.mustache.SearchTemplateAction;
 import org.opensearch.search.SearchHit;
 import org.opensearch.search.builder.SearchSourceBuilder;
-import org.opensearch.security.privileges.DocumentAllowList;
+import org.opensearch.security.configuration.DlsFilterBuilder.DlsFilter;
 import org.opensearch.security.privileges.PrivilegesEvaluationContext;
 import org.opensearch.security.privileges.dlsfls.DlsRestriction;
-import org.opensearch.security.privileges.dlsfls.DocumentPrivileges;
 import org.opensearch.security.privileges.dlsfls.IndexToRuleMap;
-import org.opensearch.security.queries.QueryBuilderTraverser;
 import org.opensearch.security.support.ConfigConstants;
 import org.opensearch.security.support.ReflectiveAttributeAccessors;
 import org.opensearch.security.util.ParentChildrenQueryDetector;
@@ -807,72 +804,11 @@ public class DlsFilterLevelActionHandler {
     }
 
     private DlsFilter buildDlsFilter(String localClusterAlias) {
-        Map<String, DlsRestriction> filterLevelQueries = dlsRestrictionMap.getIndexMap();
-
-        BoolQueryBuilder dlsQueryBuilder = QueryBuilders.boolQuery().minimumShouldMatch(1);
-        DocumentAllowList documentAllowlist = new DocumentAllowList();
-
-        int queryCount = 0;
-
-        Set<String> indices = resolved.local().names(clusterService.state());
-
-        for (String index : indices) {
-            String prefixedIndex;
-
-            if (localClusterAlias != null) {
-                prefixedIndex = localClusterAlias + ":" + index;
-            } else {
-                prefixedIndex = index;
-            }
-
-            DlsRestriction dlsRestriction = filterLevelQueries.get(index);
-
-            if (dlsRestriction == null || dlsRestriction.isUnrestricted()) {
-                if (requiresIndexScoping) {
-                    // This index has no DLS configured, thus it is unrestricted.
-                    // To allow the index in a complex query, we need to add the query below to let the index pass.
-                    dlsQueryBuilder.should(QueryBuilders.termQuery("_index", prefixedIndex));
-                }
-                continue;
-            }
-
-            for (DocumentPrivileges.RenderedDlsQuery parsedDlsQuery : dlsRestriction.getQueries()) {
-                queryCount++;
-
-                if (!requiresIndexScoping) {
-                    dlsQueryBuilder.should(parsedDlsQuery.getQueryBuilder());
-                } else {
-                    // The original request referred to several indices. That's why we have to scope each query to the index it is meant for
-                    dlsQueryBuilder.should(
-                        QueryBuilders.boolQuery()
-                            .must(QueryBuilders.termQuery("_index", prefixedIndex))
-                            .must(parsedDlsQuery.getQueryBuilder())
-                    );
-                }
-
-                Set<QueryBuilder> queryBuilders = QueryBuilderTraverser.findAll(
-                    parsedDlsQuery.getQueryBuilder(),
-                    (q) -> (q instanceof TermsQueryBuilder) && ((TermsQueryBuilder) q).termsLookup() != null
-                );
-
-                for (QueryBuilder queryBuilder : queryBuilders) {
-                    TermsQueryBuilder termsQueryBuilder = (TermsQueryBuilder) queryBuilder;
-                    final var lookupIndex = termsQueryBuilder.termsLookup().index();
-                    final var lookupId = termsQueryBuilder.termsLookup().id();
-
-                    if (lookupId != null) {
-                        documentAllowlist.add(lookupIndex, lookupId);
-                    } else {
-                        documentAllowlist.add(lookupIndex, DocumentAllowList.ANY_DOCUMENT_ID);
-                    }
-                }
-            }
-
-        }
-
-        return queryCount == 0 ? null : new DlsFilter(dlsQueryBuilder, documentAllowlist);
-    }
-
-    private record DlsFilter(BoolQueryBuilder query, DocumentAllowList lookupDocuments) {
+        return DlsFilterBuilder.build(
+            dlsRestrictionMap.getIndexMap(),
+            resolved.local().names(clusterService.state()),
+            requiresIndexScoping,
+            localClusterAlias
+        );
     }
 }
