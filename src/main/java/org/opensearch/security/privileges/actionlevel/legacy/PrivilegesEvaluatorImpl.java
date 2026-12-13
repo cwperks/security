@@ -65,6 +65,7 @@ import org.opensearch.action.bulk.BulkShardRequest;
 import org.opensearch.action.delete.DeleteAction;
 import org.opensearch.action.get.MultiGetAction;
 import org.opensearch.action.index.IndexAction;
+import org.opensearch.action.search.ManagedScroll;
 import org.opensearch.action.search.MultiSearchAction;
 import org.opensearch.action.search.SearchAction;
 import org.opensearch.action.search.SearchRequest;
@@ -103,6 +104,7 @@ import org.opensearch.security.support.WildcardMatcher;
 import org.opensearch.security.user.User;
 import org.opensearch.tasks.Task;
 import org.opensearch.threadpool.ThreadPool;
+import org.opensearch.transport.client.Client;
 
 import static org.opensearch.security.OpenSearchSecurityPlugin.traceAction;
 import static org.opensearch.security.support.ConfigConstants.OPENSEARCH_SECURITY_DLS_REQUEST_HEADERS;
@@ -153,6 +155,7 @@ public class PrivilegesEvaluatorImpl implements PrivilegesEvaluator {
     private final AuditLog auditLog;
     private final ThreadContext threadContext;
     private final ThreadPool threadPool;
+    private final Client localClient;
 
     private PrivilegesInterceptor privilegesInterceptor;
 
@@ -183,6 +186,7 @@ public class PrivilegesEvaluatorImpl implements PrivilegesEvaluator {
         this.roleMapper = coreDependencies.roleMapper();
         this.threadContext = coreDependencies.threadContext();
         this.threadPool = coreDependencies.threadPool();
+        this.localClient = coreDependencies.client();
         this.clusterStateSupplier = coreDependencies.clusterStateSupplier();
         this.settings = coreDependencies.settings();
         this.indicesRequestResolver = new IndicesRequestResolver(coreDependencies.indexNameExpressionResolver());
@@ -423,7 +427,9 @@ public class PrivilegesEvaluatorImpl implements PrivilegesEvaluator {
                 return PrivilegesEvaluatorResponse.insufficient(action0);
             }
 
-            presponse = actionPrivileges.hasClusterPrivilege(context, action0);
+            presponse = ManagedScroll.claimOperation(request, action0, localClient, user)
+                ? PrivilegesEvaluatorResponse.ok()
+                : actionPrivileges.hasClusterPrivilege(context, action0);
 
             if (!presponse.isAllowed()) {
                 log.info(

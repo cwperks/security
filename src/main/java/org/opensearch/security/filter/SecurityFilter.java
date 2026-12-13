@@ -61,7 +61,9 @@ import org.opensearch.action.delete.DeleteRequest;
 import org.opensearch.action.get.GetRequest;
 import org.opensearch.action.get.MultiGetRequest;
 import org.opensearch.action.index.IndexRequest;
+import org.opensearch.action.search.ManagedScroll;
 import org.opensearch.action.search.MultiSearchRequest;
+import org.opensearch.action.search.SearchAction;
 import org.opensearch.action.search.SearchRequest;
 import org.opensearch.action.support.ActionFilter;
 import org.opensearch.action.support.ActionFilterChain;
@@ -483,6 +485,10 @@ public class SecurityFilter implements ActionFilter {
                 }
                 auditLog.logIndexEvent(action, request, task);
                 auditLog.logSettingsChange(action, request, task);
+                // Bind only an authorized initial search. Filter-level DLS may dispatch it inside the valve.
+                if (SearchAction.NAME.equals(action) && request instanceof SearchRequest search) {
+                    ManagedScroll.bindSubject(search, context.getUser());
+                }
                 if (!dlsFlsValve.invoke(context, listener)) {
                     return;
                 }
