@@ -42,6 +42,7 @@ import org.opensearch.action.bulk.BulkShardRequest;
 import org.opensearch.action.delete.DeleteAction;
 import org.opensearch.action.index.IndexAction;
 import org.opensearch.action.search.CreatePitRequest;
+import org.opensearch.action.search.ManagedScroll;
 import org.opensearch.action.search.SearchAction;
 import org.opensearch.action.support.ActionRequestMetadata;
 import org.opensearch.action.update.UpdateAction;
@@ -77,6 +78,7 @@ import org.opensearch.security.support.WildcardMatcher;
 import org.opensearch.security.user.User;
 import org.opensearch.tasks.Task;
 import org.opensearch.threadpool.ThreadPool;
+import org.opensearch.transport.client.Client;
 
 import static org.opensearch.security.support.ConfigConstants.OPENSEARCH_SECURITY_DLS_REQUEST_HEADERS;
 
@@ -140,6 +142,7 @@ public class PrivilegesEvaluatorImpl implements org.opensearch.security.privileg
     private final IndicesRequestModifier indicesRequestModifier = new IndicesRequestModifier();
     private final RoleMapper roleMapper;
     private final ThreadPool threadPool;
+    private final Client localClient;
     private final AuditLog auditLog;
     private final RuntimeOptimizedActionPrivileges.SpecialIndexProtection specialIndexProtection;
     private final SpecialIndices specialIndices;
@@ -152,6 +155,7 @@ public class PrivilegesEvaluatorImpl implements org.opensearch.security.privileg
         this.roleMapper = coreDependencies.roleMapper();
         this.threadContext = coreDependencies.threadContext();
         this.threadPool = coreDependencies.threadPool();
+        this.localClient = coreDependencies.client();
         this.auditLog = coreDependencies.auditLog();
         this.clusterStateSupplier = coreDependencies.clusterStateSupplier();
         this.settings = coreDependencies.settings();
@@ -310,7 +314,9 @@ public class PrivilegesEvaluatorImpl implements org.opensearch.security.privileg
                 .reason("User is a service account which does not have access to any cluster action");
         }
 
-        PrivilegesEvaluatorResponse presponse = context.getActionPrivileges().hasClusterPrivilege(context, action);
+        PrivilegesEvaluatorResponse presponse = ManagedScroll.claimOperation(request, action, localClient, context.getUser())
+            ? PrivilegesEvaluatorResponse.ok()
+            : context.getActionPrivileges().hasClusterPrivilege(context, action);
         if (!presponse.isAllowed()) {
             return presponse;
         }

@@ -14,6 +14,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
 
+import org.apache.hc.core5.http.ContentType;
+import org.apache.hc.core5.http.io.entity.StringEntity;
 import org.junit.BeforeClass;
 import org.junit.ClassRule;
 import org.junit.Test;
@@ -71,6 +73,7 @@ public class ManagedScrollTest {
     private static final String SCROLL = "indices:data/read/scroll";
     private static final String CLEAR = "indices:data/read/scroll/clear";
     private static final ActionType<ScanResponse> SCAN = new ActionType<>("cluster:admin/test/scan", ScanResponse::new);
+    private static final User NO_PLUGIN_ACTION = reader("scan_index_only");
     private static final User READER = reader("scan_reader", SCAN.name());
     private static final User PAGING = reader("scan_paging", SCAN.name(), SCROLL);
     private static final User RESTRICTED = reader("scan_restricted", SCAN.name(), SCROLL, CLEAR);
@@ -91,7 +94,7 @@ public class ManagedScrollTest {
 
     @ClassRule
     public static LocalCluster cluster = new LocalCluster.Builder().authc(AUTHC_HTTPBASIC_INTERNAL)
-        .users(READER, PAGING, RESTRICTED, NO_READ)
+        .users(READER, PAGING, RESTRICTED, NO_READ, NO_PLUGIN_ACTION)
         .privilegesEvaluationType(System.getProperty("scan.evaluator", "legacy"))
         .nodeSetting("plugins.security.dls.mode", System.getProperty("scan.mode", "adaptive"))
         .plugin(ScanPlugin.class)
@@ -115,7 +118,13 @@ public class ManagedScrollTest {
 
     @Test
     public void restrictionsApplyAcrossPages() {
-        try (TestRestClient client = cluster.getRestClient(RESTRICTED)) {
+        assertRestrictedResults(READER);
+        assertRestrictedResults(PAGING);
+        assertRestrictedResults(RESTRICTED);
+    }
+
+    private void assertRestrictedResults(User user) {
+        try (TestRestClient client = cluster.getRestClient(user)) {
             var response = client.get(PATH);
             assertEquals(response.getBody(), 200, response.getStatusCode());
             var documents = response.bodyAsJsonNode().get("documents");
@@ -131,26 +140,42 @@ public class ManagedScrollTest {
     }
 
     @Test
+    public void requiresPluginAction() {
+        assertDenied(NO_PLUGIN_ACTION, SCAN.name());
+    }
+
+    @Test
     public void requiresReadOnSourceIndex() {
         assertDenied(NO_READ, "indices:data/read/search");
     }
 
     @Test
-    public void requiresScrollPermission() {
-        assertDenied(READER, SCROLL);
-    }
-
-    @Test
-    public void requiresClearPermission() {
-        assertDenied(PAGING, CLEAR);
+    public void directScrollActionsStillRequirePermissions() {
+        try (TestRestClient client = cluster.getRestClient(READER); TestRestClient admin = cluster.getAdminCertRestClient()) {
+            var response = client.postJson(INDEX + "/_search?scroll=1m", "{\"size\":1}");
+            assertEquals(response.getBody(), 200, response.getStatusCode());
+            String body = "{\"scroll_id\":\"" + response.getTextFromJsonBody("/_scroll_id") + "\"}";
+            try {
+                assertRestrictedResults(READER);
+                assertDenied(client.postJson("_search/scroll", body), SCROLL);
+                assertDenied(client.delete("_search/scroll", new StringEntity(body, ContentType.APPLICATION_JSON)), CLEAR);
+            } finally {
+                var cleared = admin.delete("_search/scroll", new StringEntity(body, ContentType.APPLICATION_JSON));
+                assertEquals(cleared.getBody(), 200, cleared.getStatusCode());
+                assertTrue(cleared.getIntFromJsonBody("/num_freed") > 0);
+            }
+        }
     }
 
     private void assertDenied(User user, String action) {
         try (TestRestClient client = cluster.getRestClient(user)) {
-            var response = client.get(PATH);
-            assertEquals(response.getBody(), 403, response.getStatusCode());
-            assertTrue(response.getBody(), response.getBody().contains("[" + action + "]"));
+            assertDenied(client.get(PATH), action);
         }
+    }
+
+    private void assertDenied(TestRestClient.HttpResponse response, String action) {
+        assertEquals(response.getBody(), 403, response.getStatusCode());
+        assertTrue(response.getBody(), response.getBody().contains("[" + action + "]"));
     }
 
     public static class ScanPlugin extends Plugin implements ActionPlugin {
