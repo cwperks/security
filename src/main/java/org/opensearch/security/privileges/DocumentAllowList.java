@@ -60,15 +60,18 @@ public class DocumentAllowList {
         return get(threadContext).isAllowed(request);
     }
 
+    /**
+     * Checks a proposed lookup against this list before installing it in the thread context.
+     * A lookup by ID issues a GET and requires an exact match on the index and document ID.
+     * A lookup by query reads index settings and then searches for documents whose IDs are
+     * unknown in advance. The settings request and the search each require an
+     * {@link #ANY_DOCUMENT_ID} entry for every requested index. This list never grants writes.
+     */
     public boolean isAllowed(ActionRequest request) {
         if (isEmpty()) {
             return false;
         }
 
-        // GetRequest: id-based TLQ resolves via GET; match exact (index, id) entry.
-        // SearchRequest: query-based TLQ resolves via SEARCH; match wildcard entry.
-        // GetSettingsRequest: query-based TLQ retrieves the index setting (during the fetch phase).
-        // Other request types (including writes) are never allowlisted.
         if (request instanceof GetRequest getRequest) {
             if (isAllowed(getRequest.index(), getRequest.id())) {
                 log.debug("Request {} is allowed by {}", request, this);

@@ -31,7 +31,15 @@ import org.opensearch.transport.client.Client;
 import org.opensearch.transport.client.FilterClient;
 import org.opensearch.transport.client.ParentTaskAssigningClient;
 
-/** Resolves role-defined terms lookups before the policy is combined with the caller's query. */
+/**
+ * Resolves terms lookups in a role's DLS query. For example, a role can restrict a search to the
+ * departments listed in a directory document even when the caller cannot read that document.
+ * OpenSearch fetches the department names during query rewriting and substitutes them into the
+ * terms query. The handler can then apply the restriction using just those names.
+ * <p>
+ * Only the role query is rewritten here. A lookup in the caller's own query must run with the
+ * caller's permissions, even if it references the same directory index.
+ */
 final class DlsPolicyResolver {
     private final Client client;
     private final IndicesService indicesService;
@@ -50,6 +58,8 @@ final class DlsPolicyResolver {
     }
 
     void resolve(BoolQueryBuilder policy, DocumentAllowList lookupDocuments, long now, ActionListener<BoolQueryBuilder> listener) {
+        // Use the same registries and fixed request time as the search, but route the reads issued
+        // by Core during this rewrite through a client scoped to the policy's lookup targets.
         QueryRewriteContext baseContext = indicesService.getRewriteContext(() -> now);
         QueryRewriteContext policyContext = new BaseQueryRewriteContext(
             baseContext.getXContentRegistry(),
@@ -72,7 +82,10 @@ final class DlsPolicyResolver {
                 Request lookupRequest,
                 ActionListener<Response> lookupListener
             ) {
-                // Capture the caller's context before adding the grant. A callback can dispatch another policy fetch or the final search.
+                // Closing the stored context below restores the dispatching thread. The listener can
+                // run before that happens or later on another thread. Capture the caller's context
+                // before adding the allowlist so both success and failure callbacks run without this
+                // grant. A success callback may immediately start the next lookup or the final search.
                 ActionListener<Response> callerContextListener = new ContextPreservingActionListener<>(
                     threadContext.newRestorableContext(true),
                     lookupListener

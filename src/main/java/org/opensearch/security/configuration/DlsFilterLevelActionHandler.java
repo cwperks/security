@@ -195,6 +195,13 @@ public class DlsFilterLevelActionHandler {
             : true;
     }
 
+    /**
+     * Search, GET and multi-GET all run as searches under filter-level DLS. Resolve any terms lookups
+     * in the role's filter before combining it with the caller's query.
+     *
+     * @return true to continue the original request through the action filter chain, or false when
+     *         this handler takes responsibility for completing the listener, possibly asynchronously
+     */
     private boolean handle() {
         boolean supportsPolicyLookup = request instanceof SearchRequest
             || request instanceof GetRequest
@@ -228,6 +235,8 @@ public class DlsFilterLevelActionHandler {
                     ? searchRequest.getOrCreateAbsoluteStartMillis()
                     : System.currentTimeMillis();
                 DlsPolicyResolver resolver = new DlsPolicyResolver(nodeClient, clusterService, indicesService, threadContext, task);
+                // Only the callback may dispatch the filtered search. Continuing the original request
+                // here would let it run before the policy terms are available.
                 resolver.resolve(
                     filter.query(),
                     filter.lookupDocuments(),
@@ -250,6 +259,9 @@ public class DlsFilterLevelActionHandler {
 
     private boolean dispatchWithFilter(BoolQueryBuilder filter) {
         try (StoredContext ignored = threadContext.newStoredContext(true)) {
+            // The search we dispatch goes through the action filter chain again. Mark it here so that
+            // we do not apply the same DLS filter twice. The earlier policy lookups are separate reads
+            // and must run without this completion marker.
             threadContext.putHeader(queryHandling.completionHeader, "true");
             if (request instanceof SearchRequest searchRequest) {
                 return handle(searchRequest, filter);
@@ -794,6 +806,11 @@ public class DlsFilterLevelActionHandler {
         );
     }
 
+    /**
+     * Builds the role query and collects the lookup targets referenced by its terms queries. Keeping
+     * these together lets the resolver scope the allowlist to this policy without inspecting any
+     * lookups supplied by the caller. Returns null when no index requires a DLS query.
+     */
     private DlsFilter buildDlsFilter(String localClusterAlias) {
         Map<String, DlsRestriction> filterLevelQueries = dlsRestrictionMap.getIndexMap();
 
