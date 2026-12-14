@@ -37,10 +37,8 @@ import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.core.action.ActionListener;
-import org.opensearch.core.common.io.stream.NamedWriteableRegistry;
 import org.opensearch.core.xcontent.NamedXContentRegistry;
 import org.opensearch.index.IndexSettings;
-import org.opensearch.index.query.BaseQueryRewriteContext;
 import org.opensearch.index.query.BoolQueryBuilder;
 import org.opensearch.index.query.QueryBuilder;
 import org.opensearch.index.query.QueryBuilderVisitor;
@@ -572,11 +570,8 @@ public class DlsFlsValveImplTest {
         AtomicReference<Runnable> completeLookup = new AtomicReference<>();
         if (dlsQuery instanceof TermsQueryBuilder termsQuery && termsQuery.termsLookup() != null) {
             threadContext.putHeader("caller", "original");
-            when(nodeClient.settings()).thenReturn(Settings.EMPTY);
-            when(indicesService.getRewriteContext(any())).thenReturn(
-                new BaseQueryRewriteContext(NamedXContentRegistry.EMPTY, new NamedWriteableRegistry(List.of()), nodeClient, () -> 0L)
-            );
-            DlsFilterLevelActionHandlerTest.stubPolicyLookup(
+            DlsPolicyResolverTest.stubPolicyLookup(
+                indicesService,
                 nodeClient,
                 threadContext,
                 termsQuery.termsLookup().query() != null,

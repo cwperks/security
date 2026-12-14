@@ -27,7 +27,6 @@ import org.apache.lucene.search.BooleanClause;
 
 import org.opensearch.OpenSearchSecurityException;
 import org.opensearch.action.ActionRequest;
-import org.opensearch.action.ActionType;
 import org.opensearch.action.admin.cluster.shards.ClusterSearchShardsRequest;
 import org.opensearch.action.get.GetRequest;
 import org.opensearch.action.get.GetResponse;
@@ -47,19 +46,15 @@ import org.opensearch.common.document.DocumentField;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.common.util.concurrent.ThreadContext.StoredContext;
 import org.opensearch.core.action.ActionListener;
-import org.opensearch.core.action.ActionResponse;
 import org.opensearch.core.rest.RestStatus;
 import org.opensearch.index.IndexService;
 import org.opensearch.index.get.GetResult;
 import org.opensearch.index.mapper.MapperService;
-import org.opensearch.index.query.BaseQueryRewriteContext;
 import org.opensearch.index.query.BoolQueryBuilder;
 import org.opensearch.index.query.ConstantScoreQueryBuilder;
 import org.opensearch.index.query.QueryBuilder;
 import org.opensearch.index.query.QueryBuilderVisitor;
 import org.opensearch.index.query.QueryBuilders;
-import org.opensearch.index.query.QueryRewriteContext;
-import org.opensearch.index.query.Rewriteable;
 import org.opensearch.index.query.TermsQueryBuilder;
 import org.opensearch.index.seqno.SequenceNumbers;
 import org.opensearch.indices.IndicesService;
@@ -77,8 +72,6 @@ import org.opensearch.security.support.ConfigConstants;
 import org.opensearch.security.util.ParentChildrenQueryDetector;
 import org.opensearch.tasks.Task;
 import org.opensearch.transport.client.Client;
-import org.opensearch.transport.client.FilterClient;
-import org.opensearch.transport.client.ParentTaskAssigningClient;
 
 public class DlsFilterLevelActionHandler {
     private static final Logger log = LogManager.getLogger(DlsFilterLevelActionHandler.class);
@@ -231,7 +224,16 @@ public class DlsFilterLevelActionHandler {
             }
 
             if (supportsPolicyLookup && !filter.lookupDocuments().isEmpty()) {
-                resolveLookupsAndDispatch(filter);
+                long now = request instanceof SearchRequest searchRequest
+                    ? searchRequest.getOrCreateAbsoluteStartMillis()
+                    : System.currentTimeMillis();
+                DlsPolicyResolver resolver = new DlsPolicyResolver(nodeClient, clusterService, indicesService, threadContext, task);
+                resolver.resolve(
+                    filter.query(),
+                    filter.lookupDocuments(),
+                    now,
+                    ActionListener.wrap(this::dispatchWithFilter, this::failFilterLevelDls)
+                );
                 return false;
             }
             return dispatchWithFilter(filter.query());
@@ -239,49 +241,6 @@ public class DlsFilterLevelActionHandler {
             failFilterLevelDls(e);
             return false;
         }
-    }
-
-    private void resolveLookupsAndDispatch(DlsFilter filter) {
-        final long now = request instanceof SearchRequest searchRequest
-            ? searchRequest.getOrCreateAbsoluteStartMillis()
-            : System.currentTimeMillis();
-        final QueryRewriteContext baseContext = indicesService.getRewriteContext(() -> now);
-        final QueryRewriteContext policyContext = new BaseQueryRewriteContext(
-            baseContext.getXContentRegistry(),
-            baseContext.getWriteableRegistry(),
-            createPolicyLookupClient(filter.lookupDocuments()),
-            () -> now
-        );
-
-        Rewriteable.rewriteAndFetch(filter.query(), policyContext, ActionListener.wrap(query -> {
-            // A rewrite can replace the outer bool query, for example with match_none.
-            BoolQueryBuilder resolvedFilter = query instanceof BoolQueryBuilder bool ? bool : QueryBuilders.boolQuery().must(query);
-            dispatchWithFilter(resolvedFilter);
-        }, this::failFilterLevelDls));
-    }
-
-    private Client createPolicyLookupClient(DocumentAllowList lookupDocuments) {
-        Client client = task == null ? nodeClient : new ParentTaskAssigningClient(nodeClient, clusterService.localNode(), task);
-        return new FilterClient(client) {
-            @Override
-            protected <Request extends ActionRequest, Response extends ActionResponse> void doExecute(
-                ActionType<Response> action,
-                Request lookupRequest,
-                ActionListener<Response> lookupListener
-            ) {
-                // Capture the caller's context before adding the grant. A callback can dispatch another policy fetch or the final search.
-                ActionListener<Response> callerContextListener = new ContextPreservingActionListener<>(
-                    threadContext.newRestorableContext(true),
-                    lookupListener
-                );
-                try (StoredContext ignored = threadContext.newStoredContext(true)) {
-                    if (lookupDocuments.isAllowed(lookupRequest)) {
-                        lookupDocuments.applyTo(threadContext);
-                    }
-                    super.doExecute(action, lookupRequest, callerContextListener);
-                }
-            }
-        };
     }
 
     private void failFilterLevelDls(Exception e) {
