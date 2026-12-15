@@ -108,6 +108,7 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
     private final ClusterService clusterService;
     private final ThreadContext threadContext;
     private final Mode mode;
+    private final boolean filteredStatistics;
     private final NamedXContentRegistry namedXContentRegistry;
     private final DlsFlsBaseContext dlsFlsBaseContext;
     private final FieldMasking.Config fieldMaskingConfig;
@@ -133,6 +134,7 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
         this.clusterService = clusterService;
         this.threadContext = threadPool.getThreadContext();
         this.mode = Mode.get(settings);
+        this.filteredStatistics = SecuritySettings.DLS_FILTERED_STATISTICS.get(settings);
         this.namedXContentRegistry = namedXContentRegistry;
         this.fieldMaskingConfig = FieldMasking.Config.fromSettings(settings);
         this.dlsFlsBaseContext = dlsFlsBaseContext;
@@ -446,7 +448,8 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
                         ? (doFilterLevelDls
                             ? DlsFilterLevelActionHandler.QueryHandling.HYBRID_FILTER_LEVEL
                             : DlsFilterLevelActionHandler.QueryHandling.HYBRID_WITH_READER_DLS)
-                        : DlsFilterLevelActionHandler.QueryHandling.FILTER_LEVEL
+                        : DlsFilterLevelActionHandler.QueryHandling.FILTER_LEVEL,
+                    filteredStatistics && doFilterLevelDls
                 );
             } else {
                 return true;

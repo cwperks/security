@@ -62,6 +62,7 @@ import org.opensearch.script.mustache.MultiSearchTemplateAction;
 import org.opensearch.script.mustache.SearchTemplateAction;
 import org.opensearch.search.SearchHit;
 import org.opensearch.search.builder.SearchSourceBuilder;
+import org.opensearch.search.internal.VisibleSubsetQueryBuilder;
 import org.opensearch.security.privileges.DocumentAllowList;
 import org.opensearch.security.privileges.PrivilegesEvaluationContext;
 import org.opensearch.security.privileges.dlsfls.DlsRestriction;
@@ -100,6 +101,30 @@ public class DlsFilterLevelActionHandler {
         IndicesService indicesService,
         ThreadContext threadContext,
         QueryHandling queryHandling
+    ) {
+        return handle(
+            context,
+            dlsRestrictionMap,
+            listener,
+            nodeClient,
+            clusterService,
+            indicesService,
+            threadContext,
+            queryHandling,
+            false
+        );
+    }
+
+    static boolean handle(
+        PrivilegesEvaluationContext context,
+        IndexToRuleMap<DlsRestriction> dlsRestrictionMap,
+        ActionListener<?> listener,
+        Client nodeClient,
+        ClusterService clusterService,
+        IndicesService indicesService,
+        ThreadContext threadContext,
+        QueryHandling queryHandling,
+        boolean filteredStatistics
     ) {
 
         if (threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE) != null
@@ -150,7 +175,8 @@ public class DlsFilterLevelActionHandler {
             clusterService,
             indicesService,
             threadContext,
-            queryHandling
+            queryHandling,
+            filteredStatistics
         ).handle();
     }
 
@@ -165,6 +191,7 @@ public class DlsFilterLevelActionHandler {
     private final IndicesService indicesService;
     private final ThreadContext threadContext;
     private final QueryHandling queryHandling;
+    private final boolean filteredStatistics;
 
     DlsFilterLevelActionHandler(
         PrivilegesEvaluationContext context,
@@ -174,8 +201,10 @@ public class DlsFilterLevelActionHandler {
         ClusterService clusterService,
         IndicesService indicesService,
         ThreadContext threadContext,
-        QueryHandling queryHandling
+        QueryHandling queryHandling,
+        boolean filteredStatistics
     ) {
+        this.filteredStatistics = filteredStatistics;
         this.action = context.getAction();
         this.request = context.getRequest();
         this.listener = listener;
@@ -272,7 +301,16 @@ public class DlsFilterLevelActionHandler {
             }
         }
 
-        if (!tryApplyFilterLevelDls(searchSource, filter.query(), queryHandling.injectIntoHybrid, listener)) {
+        BoolQueryBuilder policy = filter.query();
+        if (filteredStatistics) {
+            // Keep the role clauses separate from the user's scoring clauses. The handler below
+            // adds the user's query as MUST, so only the policy belongs inside the marker.
+            policy = QueryBuilders.boolQuery().filter(new VisibleSubsetQueryBuilder(policy));
+            if (query == null) {
+                searchSource.query(QueryBuilders.matchAllQuery());
+            }
+        }
+        if (!tryApplyFilterLevelDls(searchSource, policy, queryHandling.injectIntoHybrid, listener)) {
             return false;
         }
 
