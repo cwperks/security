@@ -361,7 +361,10 @@ public class ResourceSharingIndexHandlerTests {
         stubGetFails(sharingIndexMissing());
 
         List<ResourceSharing> responses = new ArrayList<>();
-        handler.fetchSharingInfo(RESOURCE_INDEX, "res-1", ActionListener.wrap(responses::add, e -> fail(e.toString())));
+        handler.fetchSharingInfo(
+            new ResourceDocumentRef(RESOURCE_INDEX, "res-1"),
+            ActionListener.wrap(responses::add, e -> fail(e.toString()))
+        );
 
         assertEquals(1, responses.size());
         assertNull(responses.get(0));
@@ -372,7 +375,10 @@ public class ResourceSharingIndexHandlerTests {
         stubGetFails(new OpenSearchStatusException("node closed", RestStatus.SERVICE_UNAVAILABLE));
 
         List<Exception> failures = new ArrayList<>();
-        handler.fetchSharingInfo(RESOURCE_INDEX, "res-1", ActionListener.wrap(r -> fail("must not succeed"), failures::add));
+        handler.fetchSharingInfo(
+            new ResourceDocumentRef(RESOURCE_INDEX, "res-1"),
+            ActionListener.wrap(r -> fail("must not succeed"), failures::add)
+        );
 
         assertEquals(RestStatus.INTERNAL_SERVER_ERROR, ((OpenSearchStatusException) failures.get(0)).status());
     }
