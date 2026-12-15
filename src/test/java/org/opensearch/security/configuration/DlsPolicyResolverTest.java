@@ -92,6 +92,7 @@ public class DlsPolicyResolverTest {
             0L,
             ActionListener.wrap(result -> { throw new AssertionError("Expected lookup failure"); }, error -> {
                 assertThat(context.getHeader("caller"), is("original"));
+                assertThat(context.getHeader(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE), is((String) null));
                 assertThat(DocumentAllowList.get(context).isEmpty(), is(true));
                 failure.set(error);
             })
@@ -154,7 +155,8 @@ public class DlsPolicyResolverTest {
 
     private static void assertPolicyLookupContext(ThreadContext threadContext, String lookupId) {
         assertThat(threadContext.getHeader("caller"), is("original"));
-        assertThat(threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE), is((String) null));
+        String expectedMarker = DocumentAllowList.ANY_DOCUMENT_ID.equals(lookupId) ? null : "true";
+        assertThat(threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE), is(expectedMarker));
         DocumentAllowList allowlist = DocumentAllowList.get(threadContext);
         assertThat(allowlist.isAllowed("lookup", lookupId), is(true));
         assertThat(allowlist.isAllowed("unrelated", lookupId), is(false));

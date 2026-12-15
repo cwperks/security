@@ -13,6 +13,7 @@ package org.opensearch.security.configuration;
 
 import org.opensearch.action.ActionRequest;
 import org.opensearch.action.ActionType;
+import org.opensearch.action.get.GetRequest;
 import org.opensearch.action.support.ContextPreservingActionListener;
 import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.util.concurrent.ThreadContext;
@@ -26,6 +27,7 @@ import org.opensearch.index.query.QueryRewriteContext;
 import org.opensearch.index.query.Rewriteable;
 import org.opensearch.indices.IndicesService;
 import org.opensearch.security.privileges.DocumentAllowList;
+import org.opensearch.security.support.ConfigConstants;
 import org.opensearch.tasks.Task;
 import org.opensearch.transport.client.Client;
 import org.opensearch.transport.client.FilterClient;
@@ -93,6 +95,11 @@ final class DlsPolicyResolver {
                 try (StoredContext ignored = threadContext.newStoredContext(true)) {
                     if (lookupDocuments.isAllowed(lookupRequest)) {
                         lookupDocuments.applyTo(threadContext);
+                        // The exact ID already constrains this policy GET. Reapplying caller DLS would
+                        // turn it into an unauthorized search or hide the lookup document at the reader.
+                        if (lookupRequest instanceof GetRequest && DocumentAllowList.isAllowed(lookupRequest, threadContext)) {
+                            threadContext.putHeader(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE, "true");
+                        }
                     }
                     super.doExecute(action, lookupRequest, callerContextListener);
                 }

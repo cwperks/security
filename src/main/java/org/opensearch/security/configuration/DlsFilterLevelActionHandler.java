@@ -260,8 +260,7 @@ public class DlsFilterLevelActionHandler {
     private boolean dispatchWithFilter(BoolQueryBuilder filter) {
         try (StoredContext ignored = threadContext.newStoredContext(true)) {
             // The search we dispatch goes through the action filter chain again. Mark it here so that
-            // we do not apply the same DLS filter twice. The earlier policy lookups are separate reads
-            // and must run without this completion marker.
+            // we do not apply the same DLS filter twice.
             threadContext.putHeader(queryHandling.completionHeader, "true");
             if (request instanceof SearchRequest searchRequest) {
                 return handle(searchRequest, filter);
