@@ -681,8 +681,7 @@ public class ResourceSharingIndexHandler {
 
     private void reconcileParentAttempt(ParentTarget target, int attempt, boolean written, ActionListener<Boolean> listener) {
         fetchSharingInfoWithVersion(
-            target.resourceIndex(),
-            target.resourceId(),
+            new ResourceDocumentRef(target.resourceIndex(), target.resourceId()),
             ActionListener.wrap(
                 sharingRecord -> reconcileParentFromRecord(target, attempt, written, sharingRecord, listener),
                 listener::onFailure
