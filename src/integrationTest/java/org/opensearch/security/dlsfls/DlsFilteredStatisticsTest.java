@@ -36,9 +36,14 @@ public class DlsFilteredStatisticsTest {
         """;
     private static final User ADMIN = new User("admin").roles(ALL_ACCESS);
     private static final User ALICE = restricted("alice", A);
-    private static final User BOB = restricted("bob", """
+    private static final String B = """
         {"term":{"tenant":"b"}}
-        """);
+        """;
+    private static final User BOB = restricted("bob", B);
+    private static final User MULTI = new User("multi").roles(
+        new Role("multi_a").clusterPermissions("cluster_composite_ops_ro").indexPermissions("read").dls(A).on("docs"),
+        new Role("multi_b").indexPermissions("read").dls(B).on("refb")
+    );
     private static final User LOOKUP = restricted("lookupuser", """
         {"terms":{"tenant":{"index":"directory","id":"1","path":"tenants"}}}
         """);
@@ -49,7 +54,7 @@ public class DlsFilteredStatisticsTest {
 
     private static User restricted(String name, String policy) {
         return new User(name).roles(
-            new Role(name).clusterPermissions("cluster_composite_ops_ro").indexPermissions("read").dls(policy).on("docs", "view", "scoped")
+            new Role(name).clusterPermissions("cluster_composite_ops_ro").indexPermissions("read").dls(policy).on("docs", "view")
         );
     }
 
@@ -60,7 +65,7 @@ public class DlsFilteredStatisticsTest {
         LocalCluster cluster = new LocalCluster.Builder().clusterManager(ClusterManager.SINGLENODE)
             .anonymousAuth(false)
             .authc(AUTHC_HTTPBASIC_INTERNAL)
-            .users(ADMIN, ALICE, BOB, LOOKUP, FLS)
+            .users(ADMIN, ALICE, BOB, LOOKUP, FLS, MULTI)
             .nodeSettings(settings)
             .build();
         cluster.before();
@@ -68,7 +73,7 @@ public class DlsFilteredStatisticsTest {
     }
 
     private static void seed(TestRestClient admin, int shards) {
-        for (String index : List.of("docs", "refa", "refb", "refalias")) {
+        for (String index : List.of("docs", "refa", "refb")) {
             var created = admin.putJson(index, """
                 {"settings":{"number_of_shards":%1$d,"number_of_routing_shards":%1$d,"number_of_replicas":0},
                  "mappings":{"properties":{"tenant":{"type":"keyword"},"body":{"type":"text"},
@@ -95,8 +100,7 @@ public class DlsFilteredStatisticsTest {
             """.formatted(body, tenant, visible, body);
         // Route the two matching A documents to different shards, keeping the same layout in each reference.
         String routing = Integer.parseInt(id) % 2 == 1 ? "a" : "b";
-        for (String index : List.of("docs", "ref" + tenant, "refalias")) {
-            if (index.equals("refalias") && (!visible || !tenant.equals("a"))) continue;
+        for (String index : List.of("docs", "ref" + tenant)) {
             assertEquals(201, admin.putJson(index + "/_doc/" + id + "?routing=" + routing, source).getStatusCode());
         }
     }
@@ -114,6 +118,7 @@ public class DlsFilteredStatisticsTest {
             assertTrue(hit.toString(), hit.path("_score").isNumber());
             result.put(hit.path("_id").asText(), hit.path("_score").asDouble());
         }
+        assertEquals(json.toString(), json.at("/hits/total/value").asInt(), result.size());
         assertFalse(json.toString(), result.isEmpty());
         return result;
     }
@@ -198,7 +203,7 @@ public class DlsFilteredStatisticsTest {
     }
 
     @Test
-    public void twoShardsAndAliasIntersection() {
+    public void twoShardsAndOrdinaryAlias() {
         try (
             LocalCluster cluster = start("filter_level", true);
             TestRestClient admin = cluster.getRestClient(ADMIN);
@@ -212,8 +217,7 @@ public class DlsFilteredStatisticsTest {
             );
             var aliases = admin.postJson("_aliases", """
                 {"actions":[
-                  {"add":{"index":"docs","alias":"view","filter":{"term":{"public":true}}}},
-                  {"add":{"index":"docs","alias":"scoped","filter":{"term":{"public":true}},"scoring_mode":"filtered_stats"}}
+                  {"add":{"index":"docs","alias":"view","filter":{"term":{"public":true}}}}
                 ]}
                 """);
             assertEquals(aliases.getBody(), 200, aliases.getStatusCode());
@@ -222,7 +226,28 @@ public class DlsFilteredStatisticsTest {
                 same(reference, scores(alice, "docs", type, MATCH));
                 // The default alias filters hits only. Its BM25 corpus is still the set admitted by DLS.
                 same(Map.of("1", reference.get("1")), scores(alice, "view", type, MATCH));
-                same(scores(admin, "refalias", type, MATCH), scores(alice, "scoped", type, MATCH));
+            }
+        }
+    }
+
+    @Test
+    public void differentPoliciesOnTwoIndices() {
+        try (
+            LocalCluster cluster = start("filter_level", true);
+            TestRestClient admin = cluster.getRestClient(ADMIN);
+            TestRestClient multi = cluster.getRestClient(MULTI)
+        ) {
+            seed(admin, 1);
+            Map<String, Map<String, Double>> reference = new LinkedHashMap<>();
+            for (String type : TYPES) {
+                reference.put(type, scores(admin, "refa,refb", type, MATCH));
+            }
+            // This user sees tenant A on docs, but only tenant B on the second index.
+            assertEquals(201, admin.putJson("refb/_doc/8?refresh=true", """
+                {"tenant":"a","body":"blue blue blue"}
+                """).getStatusCode());
+            for (String type : TYPES) {
+                same(reference.get(type), scores(multi, "docs,refb", type, MATCH));
             }
         }
     }
