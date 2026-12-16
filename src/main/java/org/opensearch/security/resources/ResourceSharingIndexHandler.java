@@ -23,6 +23,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BiConsumer;
 
 import org.apache.commons.lang3.StringUtils;
 import org.apache.logging.log4j.LogManager;
@@ -70,9 +71,6 @@ import org.opensearch.core.xcontent.XContentParser;
 import org.opensearch.index.IndexNotFoundException;
 import org.opensearch.index.engine.DocumentMissingException;
 import org.opensearch.index.engine.VersionConflictEngineException;
-import org.opensearch.index.query.AbstractQueryBuilder;
-import org.opensearch.index.query.BoolQueryBuilder;
-import org.opensearch.index.query.MatchAllQueryBuilder;
 import org.opensearch.index.query.QueryBuilders;
 import org.opensearch.search.Scroll;
 import org.opensearch.search.SearchHit;
@@ -975,15 +973,10 @@ public class ResourceSharingIndexHandler {
     public void fetchAllResourceIds(String resourceIndex, ActionListener<Set<String>> listener) {
         String resourceSharingIndex = getSharingIndex(resourceIndex);
         LOGGER.debug("Fetching all documents asynchronously from {}", resourceSharingIndex);
-        Scroll scroll = new Scroll(TimeValue.timeValueMinutes(1L));
-
         try (ThreadContext.StoredContext ctx = threadPool.getThreadContext().stashContext()) {
-            final SearchRequest searchRequest = new SearchRequest(resourceSharingIndex);
-            searchRequest.scroll(scroll);
-
-            MatchAllQueryBuilder query = QueryBuilders.matchAllQuery();
-
-            executeSearchRequest(scroll, searchRequest, query, ActionListener.wrap(resourceIds -> {
+            SearchSourceBuilder source = new SearchSourceBuilder().query(QueryBuilders.matchAllQuery())
+                .fetchSource(new String[] { "resource_id" }, null);
+            collectScroll(resourceSharingIndex, source, ResourceSharingIndexHandler::collectResourceId, ActionListener.wrap(resourceIds -> {
                 ctx.restore();
                 LOGGER.debug("Found {} documents in {}", resourceIds.size(), resourceSharingIndex);
                 listener.onResponse(resourceIds);
@@ -1008,27 +1001,27 @@ public class ResourceSharingIndexHandler {
     public void fetchAllResourceSharingRecords(String resourceIndex, String resourceType, ActionListener<Set<SharingRecord>> listener) {
         String resourceSharingIndex = getSharingIndex(resourceIndex);
         LOGGER.debug("Fetching all resource-sharing records asynchronously from {}", resourceSharingIndex);
-        Scroll scroll = new Scroll(TimeValue.timeValueMinutes(1L));
-
         try (ThreadContext.StoredContext ctx = threadPool.getThreadContext().stashContext()) {
-            final SearchRequest searchRequest = new SearchRequest(resourceSharingIndex);
-            searchRequest.scroll(scroll);
-
-            MatchAllQueryBuilder query = QueryBuilders.matchAllQuery();
-
-            executeAllSearchRequest(resourceIndex, resourceType, scroll, searchRequest, query, ActionListener.wrap(recs -> {
-                ctx.restore();
-                LOGGER.debug("Found {} resource-sharing records in {}", recs.size(), resourceSharingIndex);
-                listener.onResponse(recs);
-            }, exception -> {
-                if (isIndexMissing(exception)) {
+            SearchSourceBuilder source = new SearchSourceBuilder().query(QueryBuilders.matchAllQuery())
+                .fetchSource(new String[] { "resource_id", "tenant", "created_by", "share_with" }, null);
+            this.<SharingRecord>collectScroll(
+                resourceSharingIndex,
+                source,
+                (records, hit) -> collectSharingRecord(records, hit, resourceType),
+                ActionListener.wrap(recs -> {
                     ctx.restore();
-                    listener.onResponse(Collections.emptySet());
-                    return;
-                }
-                LOGGER.error("Search failed while locating all records inside resourceIndex={} ", resourceIndex, exception);
-                listener.onFailure(exception);
-            }));
+                    LOGGER.debug("Found {} resource-sharing records in {}", recs.size(), resourceSharingIndex);
+                    listener.onResponse(recs);
+                }, exception -> {
+                    if (isIndexMissing(exception)) {
+                        ctx.restore();
+                        listener.onResponse(Collections.emptySet());
+                        return;
+                    }
+                    LOGGER.error("Search failed while locating all records inside resourceIndex={} ", resourceIndex, exception);
+                    listener.onFailure(exception);
+                })
+            );
         }
     }
 
@@ -1051,18 +1044,12 @@ public class ResourceSharingIndexHandler {
      * </ul>
      */
     public void fetchAccessibleResourceIds(String resourceIndex, Set<String> entities, ActionListener<Set<String>> listener) {
-        final Scroll scroll = new Scroll(TimeValue.timeValueMinutes(1L));
-
         try (ThreadContext.StoredContext ctx = this.threadPool.getThreadContext().stashContext()) {
-            // Search the RESOURCE INDEX directly (not the *-sharing index)
-            SearchRequest searchRequest = new SearchRequest(resourceIndex);
-            searchRequest.scroll(scroll);
-
-            // We match any doc whose "principals" contains at least one of the entities
-            // e.g., "user:alice", "role:admin", "backend:ops"
-            BoolQueryBuilder boolQuery = QueryBuilders.boolQuery().filter(QueryBuilders.termsQuery(ALL_SHARED_PRINCIPALS_FIELD, entities));
-
-            executeIdCollectingSearchRequest(scroll, searchRequest, boolQuery, ActionListener.wrap(resourceIds -> {
+            // The resource index stores the resource ID as _id, not in the sharing record's source.
+            SearchSourceBuilder source = new SearchSourceBuilder().query(
+                QueryBuilders.boolQuery().filter(QueryBuilders.termsQuery(ALL_SHARED_PRINCIPALS_FIELD, entities))
+            ).fetchSource(false);
+            this.<String>collectScroll(resourceIndex, source, (ids, hit) -> ids.add(hit.getId()), ActionListener.wrap(resourceIds -> {
                 ctx.restore();
                 LOGGER.debug("Found {} accessible resources in {} for entities {}", resourceIds.size(), resourceIndex, entities);
                 listener.onResponse(resourceIds);
@@ -1078,75 +1065,43 @@ public class ResourceSharingIndexHandler {
         }
     }
 
-    /**
-     * Executes a search request against the resource index and collects _id values (resource IDs) using scroll.
-     *
-     * @param scroll        Search scroll context
-     * @param searchRequest Initial search request
-     * @param query         Query builder for the request
-     * @param listener      Listener to receive the collected resource IDs
-     */
-    private void executeIdCollectingSearchRequest(
-        Scroll scroll,
-        SearchRequest searchRequest,
-        AbstractQueryBuilder<? extends AbstractQueryBuilder<?>> query,
-        ActionListener<Set<String>> listener
+    private <T> void collectScroll(
+        String index,
+        SearchSourceBuilder source,
+        BiConsumer<Set<T>, SearchHit> collector,
+        ActionListener<Set<T>> listener
     ) {
-        SearchSourceBuilder ssb = new SearchSourceBuilder().query(query).size(1000).fetchSource(false); // we only need _id
-
-        searchRequest.source(ssb);
-
-        StepListener<SearchResponse> searchStep = new StepListener<>();
-        client.search(searchRequest, searchStep);
-
-        searchStep.whenComplete(initialResponse -> {
-            Set<String> collectedResourceIds = new HashSet<>();
-            String scrollId = initialResponse.getScrollId();
-            processScrollIds(collectedResourceIds, scroll, scrollId, initialResponse.getHits().getHits(), listener);
-        }, listener::onFailure);
+        Scroll scroll = new Scroll(TimeValue.timeValueMinutes(1L));
+        SearchRequest request = new SearchRequest(index).scroll(scroll).source(source.size(1000));
+        client.search(
+            request,
+            ActionListener.wrap(response -> collectPage(response, scroll, new HashSet<>(), collector, listener), listener::onFailure)
+        );
     }
 
-    /**
-     * Recursively processes scroll results and collects hit IDs.
-     *
-     * @param collectedResourceIds Internal accumulator for resource IDs
-     * @param scroll               Scroll context
-     * @param scrollId             Scroll ID
-     * @param hits                 Search hits
-     * @param listener             Listener to receive final set of resource IDs
-     */
-    private void processScrollIds(
-        Set<String> collectedResourceIds,
+    private <T> void collectPage(
+        SearchResponse response,
         Scroll scroll,
-        String scrollId,
-        SearchHit[] hits,
-        ActionListener<Set<String>> listener
+        Set<T> results,
+        BiConsumer<Set<T>, SearchHit> collector,
+        ActionListener<Set<T>> listener
     ) {
+        String scrollId = response.getScrollId();
+        SearchHit[] hits = response.getHits().getHits();
         if (hits == null || hits.length == 0) {
-            clearScroll(scrollId, ActionListener.wrap(ignored -> listener.onResponse(collectedResourceIds), listener::onFailure));
+            clearScroll(scrollId, () -> listener.onResponse(results));
             return;
         }
 
         for (SearchHit hit : hits) {
-            // Resource ID is the document _id in the resource index
-            collectedResourceIds.add(hit.getId());
+            collector.accept(results, hit);
         }
 
-        SearchScrollRequest scrollRequest = new SearchScrollRequest(scrollId).scroll(scroll);
         client.searchScroll(
-            scrollRequest,
+            new SearchScrollRequest(scrollId).scroll(scroll),
             ActionListener.wrap(
-                scrollResponse -> processScrollIds(
-                    collectedResourceIds,
-                    scroll,
-                    scrollResponse.getScrollId(),
-                    scrollResponse.getHits().getHits(),
-                    listener
-                ),
-                e -> clearScroll(scrollId, ActionListener.wrap(ignored -> listener.onFailure(e), ex -> {
-                    e.addSuppressed(ex);
-                    listener.onFailure(e);
-                }))
+                next -> collectPage(next, scroll, results, collector, listener),
+                e -> clearScroll(scrollId, () -> listener.onFailure(e))
             )
         );
     }
@@ -1613,85 +1568,6 @@ public class ResourceSharingIndexHandler {
     }
 
     /**
-     * Executes a search request and returns a set of collected resource IDs using scroll.
-     *
-     * @param scroll        Search scroll context
-     * @param searchRequest Initial search request
-     * @param query         Query builder for the request
-     * @param listener      Listener to receive the collected resource IDs
-     */
-    private void executeSearchRequest(
-        Scroll scroll,
-        SearchRequest searchRequest,
-        AbstractQueryBuilder<? extends AbstractQueryBuilder<?>> query,
-        ActionListener<Set<String>> listener
-    ) {
-        SearchSourceBuilder searchSourceBuilder = new SearchSourceBuilder().query(query)
-            .size(1000)
-            .fetchSource(new String[] { "resource_id" }, null);
-
-        searchRequest.source(searchSourceBuilder);
-
-        StepListener<SearchResponse> searchStep = new StepListener<>();
-        client.search(searchRequest, searchStep);
-
-        searchStep.whenComplete(initialResponse -> {
-            Set<String> collectedResourceIds = new HashSet<>();
-            String scrollId = initialResponse.getScrollId();
-            processScrollResultsAndCollectResourceIds(
-                collectedResourceIds,
-                scroll,
-                scrollId,
-                initialResponse.getHits().getHits(),
-                listener
-            );
-        }, listener::onFailure);
-    }
-
-    /**
-     * Executes a search request and returns a set of collected resource-sharing documents using scroll.
-     * @param resourceIndex the index whose records are to be searched
-     * @param resourceType  the resource type
-     * @param scroll        Search scroll context
-     * @param searchRequest Initial search request
-     * @param query         Query builder for the request
-     * @param listener      Listener to receive the collected resource sharing records
-     */
-    private void executeAllSearchRequest(
-        String resourceIndex,
-        String resourceType,
-        Scroll scroll,
-        SearchRequest searchRequest,
-        AbstractQueryBuilder<? extends AbstractQueryBuilder<?>> query,
-        ActionListener<Set<SharingRecord>> listener
-    ) {
-        SearchSourceBuilder searchSourceBuilder = new SearchSourceBuilder().query(query)
-            .size(1000)
-            .fetchSource(new String[] { "resource_id", "tenant", "created_by", "share_with" }, null);
-
-        searchRequest.source(searchSourceBuilder);
-
-        StepListener<SearchResponse> searchStep = new StepListener<>();
-        client.search(searchRequest, searchStep);
-
-        searchStep.whenComplete(initialResponse -> {
-            Set<SharingRecord> recs = new HashSet<>();
-            String scrollId = initialResponse.getScrollId();
-            processScrollResultsAndCollectSharingRecords(
-                null,
-                true,
-                resourceIndex,
-                resourceType,
-                recs,
-                scroll,
-                scrollId,
-                initialResponse.getHits().getHits(),
-                listener
-            );
-        }, listener::onFailure);
-    }
-
-    /**
      * Fetches resource-sharing records for this user for a given resource-index.
      * Executes in 2 steps:
      * Step-1:
@@ -1791,140 +1667,42 @@ public class ResourceSharingIndexHandler {
         }));
     }
 
-    /**
-     * Recursively processes scroll results and collects resource IDs.
-     *
-     * @param collectedResourceIds Internal accumulator for resource IDs
-     * @param scroll               Scroll context
-     * @param scrollId             Scroll ID
-     * @param hits                 Search hits
-     * @param listener             Listener to receive final set of resource IDs
-     */
-    private void processScrollResultsAndCollectResourceIds(
-        Set<String> collectedResourceIds,
-        Scroll scroll,
-        String scrollId,
-        SearchHit[] hits,
-        ActionListener<Set<String>> listener
-    ) {
-        if (hits == null || hits.length == 0) {
-            clearScroll(scrollId, ActionListener.wrap(ignored -> listener.onResponse(collectedResourceIds), listener::onFailure));
-            return;
+    private static void collectResourceId(Set<String> ids, SearchHit hit) {
+        Map<String, Object> source = hit.getSourceAsMap();
+        if (source != null && source.containsKey("resource_id")) {
+            ids.add(source.get("resource_id").toString());
         }
-
-        for (SearchHit hit : hits) {
-            Map<String, Object> source = hit.getSourceAsMap();
-            if (source != null && source.containsKey("resource_id")) {
-                collectedResourceIds.add(source.get("resource_id").toString());
-            }
-        }
-
-        SearchScrollRequest scrollRequest = new SearchScrollRequest(scrollId).scroll(scroll);
-        client.searchScroll(
-            scrollRequest,
-            ActionListener.wrap(
-                scrollResponse -> processScrollResultsAndCollectResourceIds(
-                    collectedResourceIds,
-                    scroll,
-                    scrollResponse.getScrollId(),
-                    scrollResponse.getHits().getHits(),
-                    listener
-                ),
-                e -> clearScroll(scrollId, ActionListener.wrap(ignored -> listener.onFailure(e), ex -> {
-                    e.addSuppressed(ex);
-                    listener.onFailure(e);
-                }))
-            )
-        );
     }
 
-    /**
-     * Recursively processes scroll results and collects resource sharing records.
-     *
-     * @param resourceSharingRecords Internal accumulator for resource sharing records
-     * @param scroll               Scroll context
-     * @param scrollId             Scroll ID
-     * @param hits                 Search hits
-     * @param listener             Listener to receive final set of resource sharing records
-     */
-    private void processScrollResultsAndCollectSharingRecords(
-        User user,
-        boolean isAdmin,
-        String resourceIndex,
-        String resourceType,
-        Set<SharingRecord> resourceSharingRecords,
-        Scroll scroll,
-        String scrollId,
-        SearchHit[] hits,
-        ActionListener<Set<SharingRecord>> listener
-    ) {
-        if (hits == null || hits.length == 0) {
-            clearScroll(scrollId, ActionListener.wrap(ignored -> listener.onResponse(resourceSharingRecords), listener::onFailure));
-            return;
-        }
-
-        for (SearchHit hit : hits) {
-            try (
-                XContentParser parser = XContentHelper.createParser(
-                    NamedXContentRegistry.EMPTY,
-                    THROW_UNSUPPORTED_OPERATION,
-                    hit.getSourceRef(),
-                    XContentType.JSON
-                )
-            ) {
-                parser.nextToken();
-                ResourceSharing rs = ResourceSharing.fromXContent(parser);
-                boolean canShare = canUserShare(user, isAdmin, rs, resourceType);
-                resourceSharingRecords.add(new SharingRecord(rs, canShare));
-            } catch (Exception e) {
-                // TODO: Decide how strict should this failure be:
-                // Option A: fail-fast
-                // listener.onFailure(e); return;
-                // Option B: log & skip bad docs
-                LOGGER.warn("Failed to parse resource-sharing doc id={}", hit.getId(), e);
-            }
-        }
-
-        final SearchScrollRequest scrollReq = new SearchScrollRequest(scrollId).scroll(scroll);
-        client.searchScroll(
-            scrollReq,
-            ActionListener.wrap(
-                sr -> processScrollResultsAndCollectSharingRecords(
-                    user,
-                    isAdmin,
-                    resourceIndex,
-                    resourceType,
-                    resourceSharingRecords,
-                    scroll,
-                    sr.getScrollId(),
-                    sr.getHits().getHits(),
-                    listener
-                ),
-                e -> clearScroll(scrollId, ActionListener.wrap(ignored -> listener.onFailure(e), ex -> {
-                    e.addSuppressed(ex);
-                    listener.onFailure(e);
-                }))
+    private void collectSharingRecord(Set<SharingRecord> records, SearchHit hit, String resourceType) {
+        try (
+            XContentParser parser = XContentHelper.createParser(
+                NamedXContentRegistry.EMPTY,
+                THROW_UNSUPPORTED_OPERATION,
+                hit.getSourceRef(),
+                XContentType.JSON
             )
-        );
+        ) {
+            parser.nextToken();
+            ResourceSharing sharing = ResourceSharing.fromXContent(parser);
+            records.add(new SharingRecord(sharing, canUserShare(null, true, sharing, resourceType)));
+        } catch (Exception e) {
+            LOGGER.warn("Failed to parse resource-sharing doc id={}", hit.getId(), e);
+        }
     }
 
-    /**
-     * Clears scroll context after scrolling is complete or on error.
-     *
-     * @param scrollId Scroll ID to clear
-     * @param listener Listener to notify when clearing is done
-     */
-    private void clearScroll(String scrollId, ActionListener<Void> listener) {
+    /** Cleanup is best effort: complete with the original result or failure. */
+    private void clearScroll(String scrollId, Runnable onComplete) {
         if (scrollId == null) {
-            listener.onResponse(null);
+            onComplete.run();
             return;
         }
 
         ClearScrollRequest clearScrollRequest = new ClearScrollRequest();
         clearScrollRequest.addScrollId(scrollId);
-        client.clearScroll(clearScrollRequest, ActionListener.wrap(r -> listener.onResponse(null), e -> {
+        client.clearScroll(clearScrollRequest, ActionListener.wrap(r -> onComplete.run(), e -> {
             LOGGER.warn("Failed to clear scroll context", e);
-            listener.onResponse(null);
+            onComplete.run();
         }));
     }
 
