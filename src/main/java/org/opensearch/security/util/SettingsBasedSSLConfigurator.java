@@ -63,8 +63,7 @@ public class SettingsBasedSSLConfigurator {
      * NOTE: The setting of this option is only reflected by the startTlsEnabled
      * attribute of the returned SSLConfig object. Clients of this class need to
      * take further measures to enable STARTTLS. It does not affect the
-     * SSLIOSessionStrategy and SSLConnectionSocketFactory objects returned from
-     * this class.
+     * SSLConnectionSocketFactory returned from this class.
      */
     public static final String ENABLE_START_TLS = "enable_start_tls";
     public static final String ENABLE_SSL_CLIENT_AUTH = "enable_ssl_client_auth";
@@ -78,7 +77,7 @@ public class SettingsBasedSSLConfigurator {
     public static final String VERIFY_HOSTNAMES = "verify_hostnames";
     public static final String TRUST_ALL = "trust_all";
 
-    /** Protocols that LDAP connections use when {@code enabled_ssl_protocols} is not set. */
+    /** Protocols that LDAP and SAML connections use when {@code enabled_ssl_protocols} is not set. */
     public static final List<String> DEFAULT_TLS_PROTOCOLS = ImmutableList.of("TLSv1.2", "TLSv1.1");
 
     private SSLContextBuilder sslContextBuilder;
@@ -128,6 +127,11 @@ public class SettingsBasedSSLConfigurator {
     }
 
     public SSLConfig buildSSLConfig() throws SSLConfigException {
+        return buildSSLConfig(null);
+    }
+
+    /** Uses the supplied protocols only when {@code enabled_ssl_protocols} is not configured. */
+    public SSLConfig buildSSLConfig(List<String> defaultProtocols) throws SSLConfigException {
         SSLContext sslContext = buildSSLContext();
 
         if (sslContext == null) {
@@ -137,7 +141,7 @@ public class SettingsBasedSSLConfigurator {
 
         return new SSLConfig(
             sslContext,
-            getSupportedProtocols(),
+            getSettingAsArray("enabled_ssl_protocols", defaultProtocols),
             getSupportedCipherSuites(),
             getHostnameVerifier(),
             isHostnameVerificationEnabled(),
@@ -161,10 +165,6 @@ public class SettingsBasedSSLConfigurator {
         } else {
             return NoopHostnameVerifier.INSTANCE;
         }
-    }
-
-    private String[] getSupportedProtocols() {
-        return getSettingAsArray("enabled_ssl_protocols", null);
     }
 
     private String[] getSupportedCipherSuites() {
@@ -461,7 +461,7 @@ public class SettingsBasedSSLConfigurator {
         /**
          * Returns the configured protocols.
          *
-         * @return the protocols from {@code enabled_ssl_protocols}, or null when the setting is not set
+         * @return the configured protocols, or the caller's defaults (possibly null) when unset
          */
         public String[] getSupportedProtocols() {
             return supportedProtocols;

@@ -21,7 +21,7 @@ import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManagerBuil
 
 import org.opensearch.common.settings.Settings;
 import org.opensearch.secure_sm.AccessController;
-import org.opensearch.security.util.SettingsBasedSSLConfiguratorV4;
+import org.opensearch.security.util.SettingsBasedSSLConfigurator;
 
 import net.shibboleth.shared.resolver.ResolverException;
 import org.opensaml.saml.metadata.resolver.impl.HTTPMetadataResolver;
@@ -40,10 +40,6 @@ public class SamlHTTPMetadataResolver extends HTTPMetadataResolver {
         return AccessController.doPrivilegedChecked(SamlHTTPMetadataResolver.super::fetchMetadata);
     }
 
-    private static SettingsBasedSSLConfiguratorV4.SSLConfig getSSLConfig(Settings settings, Path configPath) throws Exception {
-        return new SettingsBasedSSLConfiguratorV4(settings, configPath, "idp").buildSSLConfig();
-    }
-
     private static HttpClient createHttpClient(Settings settings, Path configPath) throws Exception {
         try {
             return AccessController.doPrivilegedChecked(() -> createHttpClient0(settings, configPath));
@@ -60,11 +56,13 @@ public class SamlHTTPMetadataResolver extends HTTPMetadataResolver {
         HttpClientBuilder builder = HttpClients.custom();
         builder.useSystemProperties();
 
-        SettingsBasedSSLConfiguratorV4.SSLConfig sslConfig = getSSLConfig(settings, configPath);
+        SettingsBasedSSLConfigurator.SSLConfig sslConfig = new SettingsBasedSSLConfigurator(settings, configPath, "idp").buildSSLConfig(
+            SettingsBasedSSLConfigurator.DEFAULT_TLS_PROTOCOLS
+        );
 
         if (sslConfig != null) {
             builder.setConnectionManager(
-                PoolingHttpClientConnectionManagerBuilder.create().setSSLSocketFactory(sslConfig.toSSLConnectionSocketFactory5()).build()
+                PoolingHttpClientConnectionManagerBuilder.create().setSSLSocketFactory(sslConfig.toSSLConnectionSocketFactory()).build()
             );
         }
 

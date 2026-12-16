@@ -33,12 +33,15 @@ import javax.net.ssl.SSLServerSocket;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.TrustManagerFactory;
 
+import org.apache.hc.client5.http.classic.methods.HttpGet;
+import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
+import org.apache.hc.client5.http.impl.classic.CloseableHttpResponse;
+import org.apache.hc.client5.http.impl.classic.HttpClients;
+import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManagerBuilder;
 import org.apache.http.HttpConnectionFactory;
 import org.apache.http.HttpException;
 import org.apache.http.HttpRequest;
 import org.apache.http.HttpResponse;
-import org.apache.http.client.methods.CloseableHttpResponse;
-import org.apache.http.client.methods.HttpGet;
 import org.apache.http.config.ConnectionConfig;
 import org.apache.http.config.MessageConstraints;
 import org.apache.http.entity.ContentLengthStrategy;
@@ -47,8 +50,6 @@ import org.apache.http.impl.DefaultBHttpServerConnection;
 import org.apache.http.impl.bootstrap.HttpServer;
 import org.apache.http.impl.bootstrap.SSLServerSetupHandler;
 import org.apache.http.impl.bootstrap.ServerBootstrap;
-import org.apache.http.impl.client.CloseableHttpClient;
-import org.apache.http.impl.client.HttpClients;
 import org.apache.http.io.HttpMessageParserFactory;
 import org.apache.http.io.HttpMessageWriterFactory;
 import org.apache.http.protocol.HttpContext;
@@ -67,16 +68,46 @@ import org.opensearch.common.settings.Settings;
 import org.opensearch.security.ssl.util.SSLConfigConstants;
 import org.opensearch.security.test.helper.file.FileHelper;
 import org.opensearch.security.test.helper.network.SocketUtils;
-import org.opensearch.security.util.SettingsBasedSSLConfiguratorV4.SSLConfig;
+import org.opensearch.security.util.SettingsBasedSSLConfigurator.SSLConfig;
 
 import static org.hamcrest.CoreMatchers.either;
 import static org.hamcrest.CoreMatchers.instanceOf;
 import static org.opensearch.security.ssl.SecureSSLSettings.SSLSetting.SECURITY_SSL_TRANSPORT_TRUSTSTORE_PASSWORD;
 
-public class SettingsBasedSSLConfiguratorV4Test {
+public class SettingsBasedSSLConfiguratorTest {
 
     @Rule
     public ExpectedException thrown = ExpectedException.none();
+
+    @Test
+    public void testProtocolDefaultsOnlyApplyWhenUnset() throws Exception {
+        Path configPath = FileHelper.getAbsoluteFilePathFromClassPath("sslConfigurator/pem/root-ca.pem").getParent();
+        Settings.Builder settings = Settings.builder()
+            .put("idp.enable_ssl", true)
+            .put("idp.pemtrustedcas_filepath", "root-ca.pem")
+            .put("path.home", configPath.toString());
+
+        SettingsBasedSSLConfigurator configurator = new SettingsBasedSSLConfigurator(settings.build(), configPath, "idp");
+        Assert.assertNull(configurator.buildSSLConfig().getSupportedProtocols());
+        Assert.assertArrayEquals(
+            new String[] { "TLSv1.2", "TLSv1.1" },
+            configurator.buildSSLConfig(SettingsBasedSSLConfigurator.DEFAULT_TLS_PROTOCOLS).getSupportedProtocols()
+        );
+
+        settings.putList("idp.enabled_ssl_protocols", "TLSv1.3");
+        SSLConfig explicit = new SettingsBasedSSLConfigurator(settings.build(), configPath, "idp").buildSSLConfig(
+            SettingsBasedSSLConfigurator.DEFAULT_TLS_PROTOCOLS
+        );
+        Assert.assertArrayEquals(new String[] { "TLSv1.3" }, explicit.getSupportedProtocols());
+    }
+
+    private static CloseableHttpClient createHttpClient(SSLConfig sslConfig) {
+        return HttpClients.custom()
+            .setConnectionManager(
+                PoolingHttpClientConnectionManagerBuilder.create().setSSLSocketFactory(sslConfig.toSSLConnectionSocketFactory()).build()
+            )
+            .build();
+    }
 
     @Test
     public void testPemTrust() throws Exception {
@@ -95,13 +126,11 @@ public class SettingsBasedSSLConfiguratorV4Test {
                 .build();
             Path configPath = rootCaPemPath.getParent();
 
-            SettingsBasedSSLConfiguratorV4 sbsc = new SettingsBasedSSLConfiguratorV4(settings, configPath, "prefix");
+            SettingsBasedSSLConfigurator sbsc = new SettingsBasedSSLConfigurator(settings, configPath, "prefix");
 
             SSLConfig sslConfig = sbsc.buildSSLConfig();
 
-            try (
-                CloseableHttpClient httpClient = HttpClients.custom().setSSLSocketFactory(sslConfig.toSSLConnectionSocketFactory()).build()
-            ) {
+            try (CloseableHttpClient httpClient = createHttpClient(sslConfig)) {
 
                 try (CloseableHttpResponse response = httpClient.execute(new HttpGet(testServer.getUri()))) {
                     // Success
@@ -126,13 +155,11 @@ public class SettingsBasedSSLConfiguratorV4Test {
                 .build();
             Path configPath = rootCaPemPath.getParent();
 
-            SettingsBasedSSLConfiguratorV4 sbsc = new SettingsBasedSSLConfiguratorV4(settings, configPath, "prefix");
+            SettingsBasedSSLConfigurator sbsc = new SettingsBasedSSLConfigurator(settings, configPath, "prefix");
 
             SSLConfig sslConfig = sbsc.buildSSLConfig();
 
-            try (
-                CloseableHttpClient httpClient = HttpClients.custom().setSSLSocketFactory(sslConfig.toSSLConnectionSocketFactory()).build()
-            ) {
+            try (CloseableHttpClient httpClient = createHttpClient(sslConfig)) {
 
                 thrown.expect(SSLHandshakeException.class);
 
@@ -163,13 +190,11 @@ public class SettingsBasedSSLConfiguratorV4Test {
                 .build();
             Path configPath = rootCaPemPath.getParent();
 
-            SettingsBasedSSLConfiguratorV4 sbsc = new SettingsBasedSSLConfiguratorV4(settings, configPath, "prefix");
+            SettingsBasedSSLConfigurator sbsc = new SettingsBasedSSLConfigurator(settings, configPath, "prefix");
 
             SSLConfig sslConfig = sbsc.buildSSLConfig();
 
-            try (
-                CloseableHttpClient httpClient = HttpClients.custom().setSSLSocketFactory(sslConfig.toSSLConnectionSocketFactory()).build()
-            ) {
+            try (CloseableHttpClient httpClient = createHttpClient(sslConfig)) {
 
                 try (CloseableHttpResponse response = httpClient.execute(new HttpGet(testServer.getUri()))) {
                     // Success
@@ -198,13 +223,11 @@ public class SettingsBasedSSLConfiguratorV4Test {
                 .build();
             Path configPath = rootCaPemPath.getParent();
 
-            SettingsBasedSSLConfiguratorV4 sbsc = new SettingsBasedSSLConfiguratorV4(settings, configPath, "prefix");
+            SettingsBasedSSLConfigurator sbsc = new SettingsBasedSSLConfigurator(settings, configPath, "prefix");
 
             SSLConfig sslConfig = sbsc.buildSSLConfig();
 
-            try (
-                CloseableHttpClient httpClient = HttpClients.custom().setSSLSocketFactory(sslConfig.toSSLConnectionSocketFactory()).build()
-            ) {
+            try (CloseableHttpClient httpClient = createHttpClient(sslConfig)) {
 
                 // Due to some race condition in Java's internal network stack, this can be one
                 // of the following exceptions
@@ -244,13 +267,11 @@ public class SettingsBasedSSLConfiguratorV4Test {
                 .build();
             Path configPath = rootCaPemPath.getParent();
 
-            SettingsBasedSSLConfiguratorV4 sbsc = new SettingsBasedSSLConfiguratorV4(settings, configPath, "prefix");
+            SettingsBasedSSLConfigurator sbsc = new SettingsBasedSSLConfigurator(settings, configPath, "prefix");
 
             SSLConfig sslConfig = sbsc.buildSSLConfig();
 
-            try (
-                CloseableHttpClient httpClient = HttpClients.custom().setSSLSocketFactory(sslConfig.toSSLConnectionSocketFactory()).build()
-            ) {
+            try (CloseableHttpClient httpClient = createHttpClient(sslConfig)) {
 
                 thrown.expect(SSLPeerUnverifiedException.class);
 
@@ -282,13 +303,11 @@ public class SettingsBasedSSLConfiguratorV4Test {
                 .build();
             Path configPath = rootCaPemPath.getParent();
 
-            SettingsBasedSSLConfiguratorV4 sbsc = new SettingsBasedSSLConfiguratorV4(settings, configPath, "prefix");
+            SettingsBasedSSLConfigurator sbsc = new SettingsBasedSSLConfigurator(settings, configPath, "prefix");
 
             SSLConfig sslConfig = sbsc.buildSSLConfig();
 
-            try (
-                CloseableHttpClient httpClient = HttpClients.custom().setSSLSocketFactory(sslConfig.toSSLConnectionSocketFactory()).build()
-            ) {
+            try (CloseableHttpClient httpClient = createHttpClient(sslConfig)) {
 
                 try (CloseableHttpResponse response = httpClient.execute(new HttpGet(testServer.getUri()))) {
                     // Success
@@ -315,13 +334,11 @@ public class SettingsBasedSSLConfiguratorV4Test {
                 .build();
             Path configPath = rootCaJksPath.getParent();
 
-            SettingsBasedSSLConfiguratorV4 sbsc = new SettingsBasedSSLConfiguratorV4(settings, configPath, "prefix");
+            SettingsBasedSSLConfigurator sbsc = new SettingsBasedSSLConfigurator(settings, configPath, "prefix");
 
             SSLConfig sslConfig = sbsc.buildSSLConfig();
 
-            try (
-                CloseableHttpClient httpClient = HttpClients.custom().setSSLSocketFactory(sslConfig.toSSLConnectionSocketFactory()).build()
-            ) {
+            try (CloseableHttpClient httpClient = createHttpClient(sslConfig)) {
 
                 try (CloseableHttpResponse response = httpClient.execute(new HttpGet(testServer.getUri()))) {
                     // Success
@@ -349,13 +366,11 @@ public class SettingsBasedSSLConfiguratorV4Test {
                 .build();
             Path configPath = rootCaJksPath.getParent();
 
-            SettingsBasedSSLConfiguratorV4 sbsc = new SettingsBasedSSLConfiguratorV4(settings, configPath, "prefix");
+            SettingsBasedSSLConfigurator sbsc = new SettingsBasedSSLConfigurator(settings, configPath, "prefix");
 
             SSLConfig sslConfig = sbsc.buildSSLConfig();
 
-            try (
-                CloseableHttpClient httpClient = HttpClients.custom().setSSLSocketFactory(sslConfig.toSSLConnectionSocketFactory()).build()
-            ) {
+            try (CloseableHttpClient httpClient = createHttpClient(sslConfig)) {
 
                 thrown.expect(SSLHandshakeException.class);
 
@@ -380,13 +395,11 @@ public class SettingsBasedSSLConfiguratorV4Test {
                 .build();
             Path configPath = rootCaJksPath.getParent();
 
-            SettingsBasedSSLConfiguratorV4 sbsc = new SettingsBasedSSLConfiguratorV4(settings, configPath, "prefix");
+            SettingsBasedSSLConfigurator sbsc = new SettingsBasedSSLConfigurator(settings, configPath, "prefix");
 
             SSLConfig sslConfig = sbsc.buildSSLConfig();
 
-            try (
-                CloseableHttpClient httpClient = HttpClients.custom().setSSLSocketFactory(sslConfig.toSSLConnectionSocketFactory()).build()
-            ) {
+            try (CloseableHttpClient httpClient = createHttpClient(sslConfig)) {
 
                 try (CloseableHttpResponse response = httpClient.execute(new HttpGet(testServer.getUri()))) {
                     // Success
