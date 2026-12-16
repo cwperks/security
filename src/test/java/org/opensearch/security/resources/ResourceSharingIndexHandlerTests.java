@@ -43,6 +43,7 @@ import org.opensearch.action.get.MultiGetResponse;
 import org.opensearch.action.index.IndexRequest;
 import org.opensearch.action.index.IndexRequestBuilder;
 import org.opensearch.action.index.IndexResponse;
+import org.opensearch.action.search.ClearScrollResponse;
 import org.opensearch.action.search.SearchRequest;
 import org.opensearch.action.search.SearchResponse;
 import org.opensearch.action.support.WriteRequest;
@@ -70,6 +71,8 @@ import org.opensearch.index.IndexNotFoundException;
 import org.opensearch.index.engine.DocumentMissingException;
 import org.opensearch.index.engine.VersionConflictEngineException;
 import org.opensearch.index.get.GetResult;
+import org.opensearch.search.SearchHit;
+import org.opensearch.search.SearchHits;
 import org.opensearch.security.resources.ResourceSharingIndexHandler.ResourceUpdate;
 import org.opensearch.security.resources.sharing.CreatedBy;
 import org.opensearch.security.resources.sharing.Recipient;
@@ -166,6 +169,31 @@ public class ResourceSharingIndexHandlerTests {
             l.onFailure(failure);
             return null;
         }).when(client).search(any(SearchRequest.class), any());
+    }
+
+    private static SearchResponse page(String scrollId, SearchHit... hits) {
+        SearchResponse response = mock(SearchResponse.class);
+        when(response.getScrollId()).thenReturn(scrollId);
+        when(response.getHits()).thenReturn(new SearchHits(hits, null, Float.NaN));
+        return response;
+    }
+
+    private ActionListener<SearchResponse> initialSearch() {
+        ArgumentCaptor<ActionListener<SearchResponse>> listener = ArgumentCaptor.captor();
+        verify(client).search(any(SearchRequest.class), listener.capture());
+        return listener.getValue();
+    }
+
+    private ActionListener<SearchResponse> nextPage(String scrollId) {
+        ArgumentCaptor<ActionListener<SearchResponse>> listener = ArgumentCaptor.captor();
+        verify(client).searchScroll(argThat(request -> scrollId.equals(request.scrollId())), listener.capture());
+        return listener.getValue();
+    }
+
+    private ActionListener<ClearScrollResponse> cleanup(String scrollId) {
+        ArgumentCaptor<ActionListener<ClearScrollResponse>> listener = ArgumentCaptor.captor();
+        verify(client).clearScroll(argThat(request -> List.of(scrollId).equals(request.getScrollIds())), listener.capture());
+        return listener.getValue();
     }
 
     private void stubDeleteFails(Exception failure) {
@@ -417,6 +445,70 @@ public class ResourceSharingIndexHandlerTests {
 
         List<Exception> failures = new ArrayList<>();
         handler.deleteResourceSharingRecord("res-1", RESOURCE_INDEX, ActionListener.wrap(r -> fail("must not succeed"), failures::add));
+
+        assertEquals(List.of(failure), failures);
+    }
+
+    @Test
+    public void fetchAllResourceIds_collectsSourceIdsAcrossPagesAndWaitsForCleanup() {
+        List<Set<String>> responses = new ArrayList<>();
+        handler.fetchAllResourceIds(RESOURCE_INDEX, ActionListener.wrap(responses::add, e -> fail(e.toString())));
+
+        SearchHit first = new SearchHit(1, "doc", null, null).sourceRef(new BytesArray("{\"resource_id\":\"a\"}"));
+        SearchHit second = new SearchHit(2).sourceRef(new BytesArray("{\"resource_id\":\"b\"}"));
+        initialSearch().onResponse(page("first", first, new SearchHit(3)));
+        nextPage("first").onResponse(page("second", first, second));
+        nextPage("second").onResponse(page("last"));
+        assertTrue(responses.isEmpty());
+        cleanup("last").onResponse(null);
+
+        assertEquals(List.of(Set.of("a", "b")), responses);
+    }
+
+    @Test
+    public void fetchAccessibleResourceIds_usesDocumentIdsEvenIfCleanupFails() {
+        List<Set<String>> responses = new ArrayList<>();
+        handler.fetchAccessibleResourceIds(
+            RESOURCE_INDEX,
+            Set.of("user:alice"),
+            ActionListener.wrap(responses::add, e -> fail(e.toString()))
+        );
+
+        initialSearch().onResponse(page("first", new SearchHit(1, "doc", null, null)));
+        nextPage("first").onResponse(page("last"));
+        cleanup("last").onFailure(new IllegalStateException("cleanup failed"));
+
+        assertEquals(List.of(Set.of("doc")), responses);
+    }
+
+    @Test
+    public void fetchAllResourceSharingRecords_skipsMalformedHitsAndContinuesScrolling() {
+        List<Set<SharingRecord>> responses = new ArrayList<>();
+        handler.fetchAllResourceSharingRecords(RESOURCE_INDEX, "test", ActionListener.wrap(responses::add, e -> fail(e.toString())));
+
+        initialSearch().onResponse(page("first", new SearchHit(1).sourceRef(new BytesArray("{"))));
+        nextPage("first").onResponse(page("second", new SearchHit(2).sourceRef(new BytesArray(recordJson(List.of())))));
+        nextPage("second").onResponse(page("last"));
+        cleanup("last").onResponse(null);
+
+        assertEquals(1, responses.size());
+        assertEquals(1, responses.get(0).size());
+        SharingRecord record = responses.get(0).iterator().next();
+        assertEquals("res-1", record.resourceSharing().getResourceId());
+        assertTrue(record.canShare());
+    }
+
+    @Test
+    public void fetchAllResourceIds_preservesPageFailureWhenCleanupFails() {
+        List<Exception> failures = new ArrayList<>();
+        handler.fetchAllResourceIds(RESOURCE_INDEX, ActionListener.wrap(r -> fail("must not succeed"), failures::add));
+
+        Exception failure = new IllegalStateException("page failed");
+        initialSearch().onResponse(page("first", new SearchHit(1)));
+        nextPage("first").onResponse(page("second", new SearchHit(2)));
+        nextPage("second").onFailure(failure);
+        assertTrue(failures.isEmpty());
+        cleanup("second").onFailure(new IllegalStateException("cleanup failed"));
 
         assertEquals(List.of(failure), failures);
     }
