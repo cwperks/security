@@ -51,7 +51,7 @@ public class DlsBucketScopeTest {
     // REST validation remains enabled. Run fixed collectors only in this test JVM,
     // against the searcher's existing reader and parsed query. No probe data goes into the response.
     public static class BucketProbe extends Plugin implements SearchOperationListener {
-        private record Observation(boolean scoped, int segments, int live, Map<String, Map<String, Long>> counts) {
+        private record Observation(boolean scoped, int segments, int readerDocs, Map<String, Map<String, Long>> counts) {
         }
 
         private static volatile Observation observed;
@@ -201,13 +201,15 @@ public class DlsBucketScopeTest {
                     assertEquals(200, admin.post("docs/_forcemerge?max_num_segments=1").getStatusCode());
                     assertEquals(200, admin.post("docs/_refresh").getStatusCode());
                 }
-                var aliceView = new BucketProbe.Observation(true, segments, 2, a);
+                // The reader retains all four physical documents. Only bucket discovery
+                // requests the separate per-leaf DLS population.
+                var aliceView = new BucketProbe.Observation(true, segments, 4, a);
                 assertEquals(aliceView, observe(alice, "green"));
-                assertEquals(new BucketProbe.Observation(true, segments, 2, b), observe(bob, "green"));
+                assertEquals(new BucketProbe.Observation(true, segments, 4, b), observe(bob, "green"));
                 // Bob has visible documents, but none match red. All his keys should still appear with zero counts.
                 assertEquals(reference(admin, "refb", "red"), observe(bob, "red").counts());
                 var empty = observe(none, "green");
-                assertEquals(0, empty.live());
+                assertEquals(4, empty.readerDocs());
                 assertEquals(4, empty.counts().size());
                 assertTrue(empty.counts().values().stream().allMatch(Map::isEmpty));
                 assertEquals(aliceView, observe(alice, "green"));

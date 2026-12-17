@@ -111,22 +111,6 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
         final ShardId shardId,
         final Set<String> metaFields
     ) {
-        this(delegate, flsRule, dlsQuery, indexService, threadContext, clusterService, auditlog, fmRule, shardId, metaFields, false);
-    }
-
-    DlsFlsFilterLeafReader(
-        final LeafReader delegate,
-        final FieldPrivileges.FlsRule flsRule,
-        final Query dlsQuery,
-        final IndexService indexService,
-        final ThreadContext threadContext,
-        final ClusterService clusterService,
-        final AuditLog auditlog,
-        final FieldMasking.FieldMaskingRule fmRule,
-        final ShardId shardId,
-        final Set<String> metaFields,
-        boolean scopeBuckets
-    ) {
         super(delegate);
 
         this.indexService = indexService;
@@ -141,9 +125,7 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
 
         try {
             this.visibleFieldInfos = buildVisibleFieldInfos(delegate.getFieldInfos());
-            // Searches normally apply DLS later as a query filter. Scoped buckets need the same
-            // population when the reader opens, before enumerating bucket keys.
-            dge = new DlsGetEvaluator(dlsQuery, in, dlsQuery != null && (scopeBuckets || applyDlsHere()), scopeBuckets);
+            dge = new DlsGetEvaluator(dlsQuery, in, dlsQuery != null && applyDlsHere());
         } catch (IOException e) {
             throw ExceptionsHelper.convertToOpenSearchException(e);
         }
@@ -211,14 +193,22 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
         );
     }
 
+    // Ordinary searches apply DLS in the query. Only bucket discovery needs the policy
+    // without the user query. Reuse the live bits if this reader already applied DLS.
+    private Bits bucketDocs(Query policy) throws IOException {
+        return dge.dlsApplied ? dge.getLiveDocs() : new DlsGetEvaluator(policy, in, true).getLiveDocs();
+    }
+
     private class DlsGetEvaluator {
+        private final boolean dlsApplied;
         private final Bits liveBits;
         private final int numDocs;
         private final CacheHelper readerCacheHelper;
         private final boolean hasDeletions;
 
-        public DlsGetEvaluator(final Query dlsQuery, final LeafReader in, boolean applyDlsHere, boolean scopeBuckets) throws IOException {
-            if (dlsQuery != null && applyDlsHere) {
+        public DlsGetEvaluator(final Query dlsQuery, final LeafReader in, boolean applyDlsHere) throws IOException {
+            dlsApplied = dlsQuery != null && applyDlsHere;
+            if (dlsApplied) {
                 // borrowed from Apache Lucene (Copyright Apache Software Foundation (ASF))
                 // https://github.com/apache/lucene-solr/blob/branch_6_3/lucene/misc/src/java/org/apache/lucene/index/PKIndexSplitter.java
                 final IndexSearcher searcher = new IndexSearcher(DlsFlsFilterLeafReader.this);
@@ -245,9 +235,9 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
                 }
 
                 liveBits = bits;
-                numDocs = scopeBuckets ? bits.cardinality() : in.numDocs();
+                numDocs = in.numDocs();
                 readerCacheHelper = null;
-                hasDeletions = !scopeBuckets || numDocs < maxDoc;
+                hasDeletions = true;
 
             } else {
                 // no dls or handled in a different place
@@ -260,7 +250,7 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
 
         // return null means no hidden docs
         public Bits getLiveDocs() {
-            return hasDeletions ? liveBits : null;
+            return liveBits;
         }
 
         public int numDocs() {
@@ -288,8 +278,6 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
         private final ShardId shardId;
         private final Set<String> metaFields;
 
-        private final boolean scopeBuckets;
-
         public DlsFlsSubReaderWrapper(
             final FieldPrivileges.FlsRule flsRule,
             final Query dlsQuery,
@@ -299,8 +287,7 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
             final AuditLog auditlog,
             final FieldMasking.FieldMaskingRule fmRule,
             ShardId shardId,
-            final Set<String> metaFields,
-            boolean scopeBuckets
+            final Set<String> metaFields
         ) {
             this.flsRule = flsRule;
             this.dlsQuery = dlsQuery;
@@ -311,7 +298,6 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
             this.fmRule = fmRule;
             this.shardId = shardId;
             this.metaFields = metaFields;
-            this.scopeBuckets = scopeBuckets;
         }
 
         @Override
@@ -326,8 +312,7 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
                 auditlog,
                 fmRule,
                 shardId,
-                metaFields,
-                scopeBuckets
+                metaFields
             );
         }
 
@@ -344,7 +329,6 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
         private final FieldMasking.FieldMaskingRule fmRule;
         private final ShardId shardId;
         private final Set<String> metaFields;
-        private final boolean scopeBuckets;
 
         public DlsFlsDirectoryReader(
             final DirectoryReader in,
@@ -356,8 +340,7 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
             final AuditLog auditlog,
             final FieldMasking.FieldMaskingRule fmRule,
             ShardId shardId,
-            final Set<String> metaFields,
-            boolean scopeBuckets
+            final Set<String> metaFields
         ) throws IOException {
             super(
                 in,
@@ -370,8 +353,7 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
                     auditlog,
                     fmRule,
                     shardId,
-                    metaFields,
-                    scopeBuckets
+                    metaFields
                 )
             );
             this.flsRule = flsRule;
@@ -383,7 +365,11 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
             this.fmRule = fmRule;
             this.shardId = shardId;
             this.metaFields = metaFields;
-            this.scopeBuckets = scopeBuckets;
+        }
+
+        Bits bucketDocs(int ord) throws IOException {
+            var leaf = (DlsFlsFilterLeafReader) leaves().get(ord).reader();
+            return leaf.bucketDocs(java.util.Objects.requireNonNull(dlsQuery));
         }
 
         @Override
@@ -398,8 +384,7 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
                 auditlog,
                 fmRule,
                 shardId,
-                metaFields,
-                scopeBuckets
+                metaFields
             );
         }
 
