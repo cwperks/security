@@ -47,7 +47,6 @@ import org.opensearch.security.privileges.dlsfls.DlsRestriction;
 import org.opensearch.security.privileges.dlsfls.FieldMasking;
 import org.opensearch.security.privileges.dlsfls.FieldPrivileges;
 import org.opensearch.security.support.ConfigConstants;
-import org.opensearch.security.support.SecuritySettings;
 
 public class SecurityFlsDlsIndexSearcherWrapper extends SystemIndexSearcherWrapper {
 
@@ -59,7 +58,7 @@ public class SecurityFlsDlsIndexSearcherWrapper extends SystemIndexSearcherWrapp
     );
     private final ClusterService clusterService;
     private final IndexService indexService;
-    private final boolean scopedStatistics;
+    private final VisibleFieldStatsCache statsCache;
     private final AuditLog auditlog;
     private final LongSupplier nowInMillis;
     private final Supplier<DlsFlsProcessedConfig> dlsFlsProcessedConfigSupplier;
@@ -75,7 +74,8 @@ public class SecurityFlsDlsIndexSearcherWrapper extends SystemIndexSearcherWrapp
         final PrivilegesConfiguration privilegesConfiguration,
         final RoleMapper roleMapper,
         final Supplier<DlsFlsProcessedConfig> dlsFlsProcessedConfigSupplier,
-        final DlsFlsBaseContext dlsFlsBaseContext
+        final DlsFlsBaseContext dlsFlsBaseContext,
+        VisibleFieldStatsCache statsCache
     ) {
         super(indexService, settings, adminDNs, privilegesConfiguration, roleMapper);
         Set<String> metadataFieldsCopy;
@@ -97,7 +97,7 @@ public class SecurityFlsDlsIndexSearcherWrapper extends SystemIndexSearcherWrapp
         ciol.setIs(indexService);
         this.clusterService = clusterService;
         this.indexService = indexService;
-        this.scopedStatistics = SecuritySettings.LUCENE_DLS_STATISTICS.get(settings);
+        this.statsCache = statsCache;
         this.auditlog = auditlog;
         // Read the flag from the node-global base context, which is kept current by a cluster settings
         // consumer in DlsFlsValveImpl. The supplier is evaluated per query (when the DLS QueryShardContext
@@ -137,7 +137,7 @@ public class SecurityFlsDlsIndexSearcherWrapper extends SystemIndexSearcherWrapp
                 FieldMasking.FieldMaskingRule.ALLOW_ALL,
                 shardId,
                 metaFields,
-                false
+                null
             );
         }
 
@@ -209,7 +209,7 @@ public class SecurityFlsDlsIndexSearcherWrapper extends SystemIndexSearcherWrapp
                 fmRule,
                 shardId,
                 metaFields,
-                scopedStatistics && dlsQuery != null
+                statsCache
             );
 
         } catch (PrivilegesEvaluationException e) {

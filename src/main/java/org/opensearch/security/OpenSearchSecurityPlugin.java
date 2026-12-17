@@ -178,6 +178,7 @@ import org.opensearch.security.configuration.DlsFlsValveImpl;
 import org.opensearch.security.configuration.Salt;
 import org.opensearch.security.configuration.SecurityConfigVersionHandler;
 import org.opensearch.security.configuration.SecurityFlsDlsIndexSearcherWrapper;
+import org.opensearch.security.configuration.VisibleFieldStatsCache;
 import org.opensearch.security.dlic.rest.api.Endpoint;
 import org.opensearch.security.dlic.rest.api.RegisteredActions;
 import org.opensearch.security.dlic.rest.api.SecurityRestApiActions;
@@ -335,6 +336,7 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
     private volatile Client localClient;
     private final boolean disabled;
     private final Settings pluginSettings;
+    private final VisibleFieldStatsCache visibleFieldStatsCache;
     private volatile SecurityTokenManager tokenManager;
     private volatile DynamicConfigFactory dcf;
     private final List<String> demoCertHashes = new ArrayList<String>(3);
@@ -626,6 +628,7 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
         super(settings, configPath, isDisabled(settings));
 
         this.pluginSettings = settings;
+        visibleFieldStatsCache = SecuritySettings.LUCENE_DLS_STATISTICS.get(settings) ? new VisibleFieldStatsCache() : null;
         disabled = isDisabled(settings);
         sslCertReloadEnabled = isSslCertReloadEnabled(settings);
 
@@ -1139,7 +1142,8 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
                     privilegesConfiguration,
                     roleMapper,
                     dlsFlsBaseContext::config,
-                    dlsFlsBaseContext
+                    dlsFlsBaseContext,
+                    visibleFieldStatsCache
                 )
             );
 
@@ -1156,7 +1160,6 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
                 log.info("Security plugin started listening to operations on resource-index {}", indexModule.getIndex().getName());
             }
 
-            final boolean scopedStatistics = SecuritySettings.LUCENE_DLS_STATISTICS.get(settings);
             indexModule.forceQueryCacheProvider((indexSettings, nodeCache) -> new QueryCache() {
 
                 @Override
@@ -1178,7 +1181,7 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
                 public Weight doCache(Weight weight, QueryCachingPolicy policy) {
                     try {
                         // Term rewrites can depend on the user's visible dictionary. Keep these weights out of the node cache.
-                        if (scopedStatistics && !dlsFlsBaseContext.isDlsDoneOnFilterLevel()) {
+                        if (visibleFieldStatsCache != null && !dlsFlsBaseContext.isDlsDoneOnFilterLevel()) {
                             PrivilegesEvaluationContext ctx = dlsFlsBaseContext.getPrivilegesEvaluationContext();
                             if (ctx != null
                                 && !dlsFlsBaseContext.config()

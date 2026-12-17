@@ -27,6 +27,7 @@ import org.apache.lucene.search.SynonymQuery;
 import org.apache.lucene.search.TermQuery;
 import org.apache.lucene.store.ByteBuffersDirectory;
 import org.apache.lucene.util.BytesRef;
+import org.apache.lucene.util.FixedBitSet;
 import org.apache.lucene.util.automaton.CompiledAutomaton;
 import org.apache.lucene.util.automaton.RegExp;
 import org.junit.Test;
@@ -39,6 +40,7 @@ import org.opensearch.security.support.ConfigConstants;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
@@ -70,6 +72,10 @@ public class VisibleTermsTest {
     }
 
     private static LeafReader wrap(LeafReader leaf, String tenant, FieldMasking.FieldMaskingRule masking) {
+        return wrap(leaf, tenant, masking, new VisibleFieldStatsCache());
+    }
+
+    private static LeafReader wrap(LeafReader leaf, String tenant, FieldMasking.FieldMaskingRule masking, VisibleFieldStatsCache cache) {
         ThreadContext thread = new ThreadContext(Settings.EMPTY);
         thread.putTransient(ConfigConstants.OPENDISTRO_SECURITY_ACTION_NAME, "indices:data/read/search[phase/query]");
         return new DlsFlsFilterLeafReader(
@@ -83,8 +89,78 @@ public class VisibleTermsTest {
             masking,
             null,
             Set.of(),
-            true
+            cache
         );
+    }
+
+    @Test
+    public void reusesOnlyFieldTotalsForTheSameVisibleDocuments() throws Exception {
+        var cache = new VisibleFieldStatsCache();
+        try (var dir = new ByteBuffersDirectory(); var full = index(dir, false); var reopened = DirectoryReader.open(dir)) {
+            var raw = full.leaves().getFirst().reader();
+            var first = wrap(raw, "a", FieldMasking.FieldMaskingRule.ALLOW_ALL, cache).terms("body");
+            var again = wrap(raw, "a", FieldMasking.FieldMaskingRule.ALLOW_ALL, cache).terms("body");
+            assertNotSame(first, again);
+            assertSame(first.getStats(), again.getStats());
+            assertEquals(5, first.getSumTotalTermFreq());
+            var other = wrap(raw, "b", FieldMasking.FieldMaskingRule.ALLOW_ALL, cache);
+            assertEquals(4, other.terms("body").getSumTotalTermFreq());
+            assertEquals(1, other.terms("tenant").getSumTotalTermFreq());
+            assertNull(wrap(raw, "a", FieldMasking.FieldMaskingRule.of(FieldMasking.Config.DEFAULT, "body"), cache).terms("body"));
+            var fresh = wrap(reopened.leaves().getFirst().reader(), "a", FieldMasking.FieldMaskingRule.ALLOW_ALL, cache);
+            assertNotSame(first.getStats(), fresh.terms("body").getStats());
+        }
+    }
+
+    @Test
+    public void sameSizePopulationsStaySeparate() throws IOException {
+        var cache = new VisibleFieldStatsCache();
+        try (
+            var dir = new ByteBuffersDirectory();
+            var writer = new IndexWriter(dir, new IndexWriterConfig(new StandardAnalyzer()).setMergePolicy(NoMergePolicy.INSTANCE))
+        ) {
+            add(writer, "a", "blue");
+            add(writer, "b", "blue blue blue");
+            try (var before = DirectoryReader.open(writer)) {
+                var raw = before.leaves().getFirst().reader();
+                var a = wrap(raw, "a", FieldMasking.FieldMaskingRule.ALLOW_ALL, cache).terms("body");
+                var b = wrap(raw, "b", FieldMasking.FieldMaskingRule.ALLOW_ALL, cache).terms("body");
+                assertEquals(1, a.getSumTotalTermFreq());
+                assertEquals(3, b.getSumTotalTermFreq());
+
+                // Deleting B changes the reader generation while A's visible bits stay identical.
+                writer.deleteDocuments(new Term("tenant", "b"));
+                try (var after = DirectoryReader.openIfChanged(before, writer)) {
+                    var refreshed = after.leaves().getFirst().reader();
+                    assertSame(raw.getCoreCacheHelper().getKey(), refreshed.getCoreCacheHelper().getKey());
+                    var current = wrap(refreshed, "a", FieldMasking.FieldMaskingRule.ALLOW_ALL, cache);
+                    assertNotSame(a.getStats(), current.terms("body").getStats());
+                    assertNull(wrap(refreshed, "b", FieldMasking.FieldMaskingRule.ALLOW_ALL, cache).terms("body"));
+                }
+            }
+        }
+    }
+
+    @Test
+    public void skipsUnshareableFieldsAndFailedScans() throws IOException {
+        var cache = new VisibleFieldStatsCache();
+        try (var dir = new ByteBuffersDirectory(); var full = index(dir, false)) {
+            var reader = full.leaves().getFirst().reader().getReaderCacheHelper();
+            var bits = new FixedBitSet(4);
+            bits.set(0);
+            var first = new VisibleTerms.Stats(1, 1, 1, 1);
+            var second = new VisibleTerms.Stats(2, 1, 2, 2);
+            assertSame(first, cache.get(null, "body", bits, () -> first));
+            assertSame(second, cache.get(null, "body", bits, () -> second));
+            assertSame(first, cache.get(reader, "_field_names", bits, () -> first));
+            assertSame(second, cache.get(reader, "_field_names", bits, () -> second));
+            assertThrows(IOException.class, () -> cache.get(reader, "body", bits, () -> { throw new IOException("scan failed"); }));
+            assertSame(first, cache.get(reader, "body", bits, () -> first));
+            bits.set(1);
+            assertSame(second, cache.get(reader, "body", bits, () -> second));
+            bits.clear(1);
+            assertSame(first, cache.get(reader, "body", bits, () -> second));
+        }
     }
 
     @Test

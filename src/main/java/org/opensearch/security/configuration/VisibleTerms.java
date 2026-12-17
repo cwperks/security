@@ -9,6 +9,7 @@ import java.util.Arrays;
 
 import org.apache.lucene.index.FilterLeafReader.FilterTerms;
 import org.apache.lucene.index.FilterLeafReader.FilterTermsEnum;
+import org.apache.lucene.index.IndexReader;
 import org.apache.lucene.index.PostingsEnum;
 import org.apache.lucene.index.TermState;
 import org.apache.lucene.index.Terms;
@@ -24,15 +25,21 @@ import org.apache.lucene.util.IOBooleanSupplier;
 final class VisibleTerms extends FilterTerms {
     private final FixedBitSet visible;
     private final int count;
+    private final VisibleFieldStatsCache cache;
+    private final IndexReader.CacheHelper reader;
+    private final String field;
     private Stats stats;
 
-    private record Stats(long size, int documents, long sumDocFreq, long sumTotalTermFreq) {
+    record Stats(long size, int documents, long sumDocFreq, long sumTotalTermFreq) {
     }
 
-    VisibleTerms(Terms terms, FixedBitSet visible, int count) {
+    VisibleTerms(Terms terms, FixedBitSet visible, int count, VisibleFieldStatsCache cache, IndexReader.CacheHelper reader, String field) {
         super(terms);
         this.visible = visible;
         this.count = count;
+        this.cache = cache;
+        this.reader = reader;
+        this.field = field;
     }
 
     @Override
@@ -40,20 +47,23 @@ final class VisibleTerms extends FilterTerms {
         return new VisibleEnum(in.iterator());
     }
 
-    // Terms.intersect uses our iterator, including its filtered seekCeil and next.
     private synchronized Stats stats() throws IOException {
         if (stats == null) {
-            FixedBitSet docs = new FixedBitSet(visible.length());
-            long size = 0, df = 0, ttf = 0;
-            VisibleEnum terms = new VisibleEnum(in.iterator());
-            while (terms.advanceToVisibleTerm(docs)) {
-                size++;
-                df += terms.docFreq();
-                ttf += terms.totalTermFreq();
-            }
-            stats = new Stats(size, docs.cardinality(), df, ttf);
+            stats = cache.get(reader, field, visible, this::scan);
         }
         return stats;
+    }
+
+    private Stats scan() throws IOException {
+        FixedBitSet docs = new FixedBitSet(visible.length());
+        long size = 0, df = 0, ttf = 0;
+        VisibleEnum terms = new VisibleEnum(in.iterator());
+        while (terms.advanceToVisibleTerm(docs)) {
+            size++;
+            df += terms.docFreq();
+            ttf += terms.totalTermFreq();
+        }
+        return new Stats(size, docs.cardinality(), df, ttf);
     }
 
     @Override
