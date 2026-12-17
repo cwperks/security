@@ -1156,6 +1156,7 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
                 log.info("Security plugin started listening to operations on resource-index {}", indexModule.getIndex().getName());
             }
 
+            final boolean scopedStatistics = SecuritySettings.LUCENE_DLS_STATISTICS.get(settings);
             indexModule.forceQueryCacheProvider((indexSettings, nodeCache) -> new QueryCache() {
 
                 @Override
@@ -1176,6 +1177,17 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
                 @Override
                 public Weight doCache(Weight weight, QueryCachingPolicy policy) {
                     try {
+                        // Term rewrites can depend on the user's visible dictionary. Keep these weights out of the node cache.
+                        if (scopedStatistics && !dlsFlsBaseContext.isDlsDoneOnFilterLevel()) {
+                            PrivilegesEvaluationContext ctx = dlsFlsBaseContext.getPrivilegesEvaluationContext();
+                            if (ctx != null
+                                && !dlsFlsBaseContext.config()
+                                    .getDocumentPrivileges()
+                                    .getRestriction(ctx, index().getName())
+                                    .isUnrestricted()) {
+                                return weight;
+                            }
+                        }
                         if (dlsFlsValve.hasFlsOrFieldMasking(index().getName())) {
                             // Do not cache
                             return weight;
@@ -2708,6 +2720,7 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
 
             settings.add(SecuritySettings.USER_ATTRIBUTE_SERIALIZATION_ENABLED_SETTING);
             settings.add(SecuritySettings.DLS_WRITE_BLOCKED);
+            settings.add(SecuritySettings.LUCENE_DLS_STATISTICS);
             settings.add(DlsFlsValveImpl.Mode.SETTING);
 
             settings.add(Setting.groupSetting(ConfigConstants.OPENSEARCH_SECURITY_DLS_REQUEST_HEADERS_CONFIG + ".", Property.NodeScope

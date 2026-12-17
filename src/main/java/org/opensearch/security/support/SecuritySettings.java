@@ -60,6 +60,14 @@ public class SecuritySettings {
         Setting.Property.Filtered
     );
 
+    /** Experimental. Compute term and field statistics from the live documents admitted by reader-level DLS. */
+    public static final Setting<Boolean> LUCENE_DLS_STATISTICS = Setting.boolSetting(
+        ConfigConstants.SECURITY_SETTINGS_PREFIX + "dls.lucene_level.filtered_statistics.enabled",
+        false,
+        Setting.Property.NodeScope,
+        Setting.Property.Filtered
+    );
+
     public static final Setting<Boolean> DLS_WRITE_BLOCKED = Setting.boolSetting(
         ConfigConstants.SECURITY_DLS_WRITE_BLOCKED,
         false,

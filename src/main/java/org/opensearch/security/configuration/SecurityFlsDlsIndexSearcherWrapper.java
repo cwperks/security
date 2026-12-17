@@ -47,6 +47,7 @@ import org.opensearch.security.privileges.dlsfls.DlsRestriction;
 import org.opensearch.security.privileges.dlsfls.FieldMasking;
 import org.opensearch.security.privileges.dlsfls.FieldPrivileges;
 import org.opensearch.security.support.ConfigConstants;
+import org.opensearch.security.support.SecuritySettings;
 
 public class SecurityFlsDlsIndexSearcherWrapper extends SystemIndexSearcherWrapper {
 
@@ -58,6 +59,7 @@ public class SecurityFlsDlsIndexSearcherWrapper extends SystemIndexSearcherWrapp
     );
     private final ClusterService clusterService;
     private final IndexService indexService;
+    private final boolean scopedStatistics;
     private final AuditLog auditlog;
     private final LongSupplier nowInMillis;
     private final Supplier<DlsFlsProcessedConfig> dlsFlsProcessedConfigSupplier;
@@ -95,6 +97,7 @@ public class SecurityFlsDlsIndexSearcherWrapper extends SystemIndexSearcherWrapp
         ciol.setIs(indexService);
         this.clusterService = clusterService;
         this.indexService = indexService;
+        this.scopedStatistics = SecuritySettings.LUCENE_DLS_STATISTICS.get(settings);
         this.auditlog = auditlog;
         // Read the flag from the node-global base context, which is kept current by a cluster settings
         // consumer in DlsFlsValveImpl. The supplier is evaluated per query (when the DLS QueryShardContext
@@ -133,7 +136,8 @@ public class SecurityFlsDlsIndexSearcherWrapper extends SystemIndexSearcherWrapp
                 auditlog,
                 FieldMasking.FieldMaskingRule.ALLOW_ALL,
                 shardId,
-                metaFields
+                metaFields,
+                false
             );
         }
 
@@ -204,7 +208,8 @@ public class SecurityFlsDlsIndexSearcherWrapper extends SystemIndexSearcherWrapp
                 auditlog,
                 fmRule,
                 shardId,
-                metaFields
+                metaFields,
+                scopedStatistics && dlsQuery != null
             );
 
         } catch (PrivilegesEvaluationException e) {

@@ -18,8 +18,10 @@ package org.opensearch.security.configuration;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import com.google.common.collect.Iterators;
@@ -97,7 +99,8 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
     private final FieldMasking.FieldMaskingRule fmRule;
     private final Set<String> metaFields;
 
-    private DlsGetEvaluator dge = null;
+    private final DlsGetEvaluator dge;
+    private final Map<String, Terms> scopedTerms;
 
     DlsFlsFilterLeafReader(
         final LeafReader delegate,
@@ -110,6 +113,22 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
         final FieldMasking.FieldMaskingRule fmRule,
         final ShardId shardId,
         final Set<String> metaFields
+    ) {
+        this(delegate, flsRule, dlsQuery, indexService, threadContext, clusterService, auditlog, fmRule, shardId, metaFields, false);
+    }
+
+    DlsFlsFilterLeafReader(
+        final LeafReader delegate,
+        final FieldPrivileges.FlsRule flsRule,
+        final Query dlsQuery,
+        final IndexService indexService,
+        final ThreadContext threadContext,
+        final ClusterService clusterService,
+        final AuditLog auditlog,
+        final FieldMasking.FieldMaskingRule fmRule,
+        final ShardId shardId,
+        final Set<String> metaFields,
+        boolean scopedStatistics
     ) {
         super(delegate);
 
@@ -125,7 +144,12 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
 
         try {
             this.visibleFieldInfos = buildVisibleFieldInfos(delegate.getFieldInfos());
-            dge = new DlsGetEvaluator(dlsQuery, in, dlsQuery != null && applyDlsHere());
+            // Ordinary searches normally apply DLS later, during query preprocessing. DFS and term
+            // expansion need the population earlier. Install the dictionary only after policy evaluation.
+            String action = scopedStatistics && dlsQuery != null ? getRuntimeActionName() : null;
+            boolean scope = action != null && action.startsWith("indices:data/read/search");
+            dge = new DlsGetEvaluator(dlsQuery, in, scope || (dlsQuery != null && applyDlsHere()), scope);
+            scopedTerms = scope ? new HashMap<>() : null;
         } catch (IOException e) {
             throw ExceptionsHelper.convertToOpenSearchException(e);
         }
@@ -199,7 +223,7 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
         private final CacheHelper readerCacheHelper;
         private final boolean hasDeletions;
 
-        public DlsGetEvaluator(final Query dlsQuery, final LeafReader in, boolean applyDlsHere) throws IOException {
+        public DlsGetEvaluator(final Query dlsQuery, final LeafReader in, boolean applyDlsHere, boolean scope) throws IOException {
             if (dlsQuery != null && applyDlsHere) {
                 // borrowed from Apache Lucene (Copyright Apache Software Foundation (ASF))
                 // https://github.com/apache/lucene-solr/blob/branch_6_3/lucene/misc/src/java/org/apache/lucene/index/PKIndexSplitter.java
@@ -227,9 +251,9 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
                 }
 
                 liveBits = bits;
-                numDocs = in.numDocs();
+                numDocs = scope ? bits.cardinality() : in.numDocs();
                 readerCacheHelper = null;
-                hasDeletions = true;
+                hasDeletions = !scope || numDocs < maxDoc;
 
             } else {
                 // no dls or handled in a different place
@@ -242,7 +266,7 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
 
         // return null means no hidden docs
         public Bits getLiveDocs() {
-            return liveBits;
+            return hasDeletions ? liveBits : null;
         }
 
         public int numDocs() {
@@ -269,6 +293,7 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
         private final FieldMasking.FieldMaskingRule fmRule;
         private final ShardId shardId;
         private final Set<String> metaFields;
+        private final boolean scopedStatistics;
 
         public DlsFlsSubReaderWrapper(
             final FieldPrivileges.FlsRule flsRule,
@@ -279,7 +304,8 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
             final AuditLog auditlog,
             final FieldMasking.FieldMaskingRule fmRule,
             ShardId shardId,
-            final Set<String> metaFields
+            final Set<String> metaFields,
+            boolean scopedStatistics
         ) {
             this.flsRule = flsRule;
             this.dlsQuery = dlsQuery;
@@ -290,6 +316,7 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
             this.fmRule = fmRule;
             this.shardId = shardId;
             this.metaFields = metaFields;
+            this.scopedStatistics = scopedStatistics;
         }
 
         @Override
@@ -304,7 +331,8 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
                 auditlog,
                 fmRule,
                 shardId,
-                metaFields
+                metaFields,
+                scopedStatistics
             );
         }
 
@@ -321,6 +349,7 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
         private final FieldMasking.FieldMaskingRule fmRule;
         private final ShardId shardId;
         private final Set<String> metaFields;
+        private final boolean scopedStatistics;
 
         public DlsFlsDirectoryReader(
             final DirectoryReader in,
@@ -332,7 +361,8 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
             final AuditLog auditlog,
             final FieldMasking.FieldMaskingRule fmRule,
             ShardId shardId,
-            final Set<String> metaFields
+            final Set<String> metaFields,
+            boolean scopedStatistics
         ) throws IOException {
             super(
                 in,
@@ -345,7 +375,8 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
                     auditlog,
                     fmRule,
                     shardId,
-                    metaFields
+                    metaFields,
+                    scopedStatistics
                 )
             );
             this.flsRule = flsRule;
@@ -357,6 +388,7 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
             this.fmRule = fmRule;
             this.shardId = shardId;
             this.metaFields = metaFields;
+            this.scopedStatistics = scopedStatistics;
         }
 
         @Override
@@ -371,7 +403,8 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
                 auditlog,
                 fmRule,
                 shardId,
-                metaFields
+                metaFields,
+                scopedStatistics
             );
         }
 
@@ -778,10 +811,22 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
 
     @Override
     public Terms terms(String field) throws IOException {
-        if (FieldNamesFieldMapper.NAME.equals(field)) {
-            return filteredFieldNameTerms(in.terms(field));
+        if (scopedTerms == null) return allowedTerms(field);
+        synchronized (scopedTerms) {
+            if (!scopedTerms.containsKey(field)) {
+                Terms allowed = allowedTerms(field);
+                Terms terms = allowed == null || dge.numDocs == 0
+                    ? null
+                    : new VisibleTerms(allowed, (FixedBitSet) dge.liveBits, dge.numDocs);
+                // Lucene expects null when a field has no terms in this leaf.
+                scopedTerms.put(field, terms != null && terms.iterator().next() != null ? terms : null);
+            }
+            return scopedTerms.get(field);
         }
+    }
 
+    private Terms allowedTerms(String field) throws IOException {
+        if (FieldNamesFieldMapper.NAME.equals(field)) return filteredFieldNameTerms(in.terms(field));
         return isAllowed(field) ? in.terms(field) : null;
     }
 
@@ -869,12 +914,12 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
 
     @Override
     public Bits getLiveDocs() {
-        return dge.getLiveDocs();
+        return dge == null ? in.getLiveDocs() : dge.getLiveDocs();
     }
 
     @Override
     public int numDocs() {
-        return dge.numDocs();
+        return dge == null ? in.numDocs() : dge.numDocs();
     }
 
     @Override
@@ -884,12 +929,12 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
 
     @Override
     public CacheHelper getReaderCacheHelper() {
-        return dge.getReaderCacheHelper();
+        return dge == null ? in.getReaderCacheHelper() : dge.getReaderCacheHelper();
     }
 
     @Override
     public boolean hasDeletions() {
-        return dge.hasDeletions();
+        return dge == null ? in.hasDeletions() : dge.hasDeletions();
     }
 
     private static class MaskedTermsEnum extends TermsEnum {
