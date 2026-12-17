@@ -57,31 +57,36 @@ public class DocumentAllowList {
     }
 
     public static boolean isAllowed(ActionRequest request, ThreadContext threadContext) {
-        final var documentAllowList = DocumentAllowList.get(threadContext);
+        return get(threadContext).isAllowed(request);
+    }
 
-        if (documentAllowList.isEmpty()) {
+    /**
+     * Checks a proposed lookup against this list before installing it in the thread context.
+     * A lookup by ID issues a GET and requires an exact match on the index and document ID.
+     * A lookup by query reads index settings and then searches for documents whose IDs are
+     * unknown in advance. The settings request and the search each require an
+     * {@link #ANY_DOCUMENT_ID} entry for every requested index. This list never grants writes.
+     */
+    public boolean isAllowed(ActionRequest request) {
+        if (isEmpty()) {
             return false;
         }
 
-        // GetRequest: id-based TLQ resolves via GET; match exact (index, id) entry.
-        // SearchRequest: query-based TLQ resolves via SEARCH; match wildcard entry.
-        // GetSettingsRequest: query-based TLQ retrieves the index setting (during the fetch phase).
-        // Other request types (including writes) are never allowlisted.
         if (request instanceof GetRequest getRequest) {
-            if (documentAllowList.isAllowed(getRequest.index(), getRequest.id())) {
-                log.debug("Request {} is allowed by {}", request, documentAllowList);
+            if (isAllowed(getRequest.index(), getRequest.id())) {
+                log.debug("Request {} is allowed by {}", request, this);
                 return true;
             }
             return false;
         } else if (request instanceof SearchRequest searchRequest) {
-            if (isIndicesAllowlisted(documentAllowList, searchRequest.indices())) {
-                log.debug("Request {} is allowed by {}", request, documentAllowList);
+            if (areIndicesAllowlisted(searchRequest.indices())) {
+                log.debug("Request {} is allowed by {}", request, this);
                 return true;
             }
             return false;
         } else if (request instanceof GetSettingsRequest getSettingsRequest) {
-            if (isIndicesAllowlisted(documentAllowList, getSettingsRequest.indices())) {
-                log.debug("Request {} is allowed by {}", request, documentAllowList);
+            if (areIndicesAllowlisted(getSettingsRequest.indices())) {
+                log.debug("Request {} is allowed by {}", request, this);
                 return true;
             }
             return false;
@@ -92,12 +97,12 @@ public class DocumentAllowList {
 
     // allMatch semantics: at privilege-evaluation time, every index in the request must be
     // covered. DlsFlsValveImpl uses anyMatch+size()==1 for a different purpose (per-shard bypass).
-    private static boolean isIndicesAllowlisted(DocumentAllowList documentAllowList, String[] indices) {
+    private boolean areIndicesAllowlisted(String[] indices) {
         if (indices == null || indices.length == 0) {
             return false;
         }
         for (String index : indices) {
-            if (index == null || !documentAllowList.isAllowed(index, ANY_DOCUMENT_ID)) {
+            if (index == null || !isAllowed(index, ANY_DOCUMENT_ID)) {
                 return false;
             }
         }
