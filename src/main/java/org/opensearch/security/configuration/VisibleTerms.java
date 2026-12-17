@@ -106,15 +106,28 @@ final class VisibleTerms extends FilterTerms {
             df = 0;
             ttf = 0;
             postings = in.postings(postings, PostingsEnum.FREQS);
-            DocIdSetIterator intersection = ConjunctionUtils.intersectIterators(
-                Arrays.asList(new BitSetIterator(visible, count), postings)
-            );
-            for (int doc = intersection.nextDoc(); doc != DocIdSetIterator.NO_MORE_DOCS; doc = intersection.nextDoc()) {
-                df++;
-                ttf += postings.freq();
-                if (docs != null) docs.set(doc);
+            // Most terms in a large vocabulary have short posting lists. Test those docs
+            // directly instead of constructing a conjunction for every term.
+            if (postings.cost() <= count) {
+                for (int doc = postings.nextDoc(); doc != DocIdSetIterator.NO_MORE_DOCS; doc = postings.nextDoc()) {
+                    if (visible.get(doc)) collect(doc, docs);
+                }
+            } else {
+                // Let Lucene skip long stretches of postings when the visible set is smaller.
+                DocIdSetIterator intersection = ConjunctionUtils.intersectIterators(
+                    Arrays.asList(new BitSetIterator(visible, count), postings)
+                );
+                for (int doc = intersection.nextDoc(); doc != DocIdSetIterator.NO_MORE_DOCS; doc = intersection.nextDoc()) {
+                    collect(doc, docs);
+                }
             }
             return df > 0;
+        }
+
+        private void collect(int doc, FixedBitSet docs) throws IOException {
+            df++;
+            ttf += postings.freq();
+            if (docs != null) docs.set(doc);
         }
 
         private boolean advanceToVisibleTerm(FixedBitSet docs) throws IOException {

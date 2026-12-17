@@ -813,7 +813,11 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
 
     @Override
     public Terms terms(String field) throws IOException {
-        if (scopedTerms == null) return allowedTerms(field);
+        // Lucene's totals include deleted documents. Only reuse them when every physical
+        // document is visible. FLS may still remove individual terms from _field_names.
+        if (scopedTerms == null || (dge.numDocs == maxDoc() && !FieldNamesFieldMapper.NAME.equals(field))) {
+            return allowedTerms(field);
+        }
         synchronized (scopedTerms) {
             if (!scopedTerms.containsKey(field)) {
                 Terms allowed = allowedTerms(field);

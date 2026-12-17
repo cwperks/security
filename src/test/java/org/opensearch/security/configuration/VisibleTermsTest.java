@@ -36,6 +36,7 @@ import org.opensearch.common.settings.Settings;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.security.privileges.dlsfls.FieldMasking;
 import org.opensearch.security.privileges.dlsfls.FieldPrivileges;
+import org.opensearch.security.securityconf.impl.v7.RoleV7;
 import org.opensearch.security.support.ConfigConstants;
 
 import static org.junit.Assert.assertEquals;
@@ -76,11 +77,21 @@ public class VisibleTermsTest {
     }
 
     private static LeafReader wrap(LeafReader leaf, String tenant, FieldMasking.FieldMaskingRule masking, VisibleFieldStatsCache cache) {
+        return wrap(leaf, tenant, masking, cache, FieldPrivileges.FlsRule.ALLOW_ALL);
+    }
+
+    private static LeafReader wrap(
+        LeafReader leaf,
+        String tenant,
+        FieldMasking.FieldMaskingRule masking,
+        VisibleFieldStatsCache cache,
+        FieldPrivileges.FlsRule fls
+    ) {
         ThreadContext thread = new ThreadContext(Settings.EMPTY);
         thread.putTransient(ConfigConstants.OPENDISTRO_SECURITY_ACTION_NAME, "indices:data/read/search[phase/query]");
         return new DlsFlsFilterLeafReader(
             leaf,
-            FieldPrivileges.FlsRule.ALLOW_ALL,
+            fls,
             new TermQuery(new Term("tenant", tenant)),
             null,
             thread,
@@ -91,6 +102,64 @@ public class VisibleTermsTest {
             Set.of(),
             cache
         );
+    }
+
+    @Test
+    public void allVisibleLeafStillHonorsFieldRestrictions() throws Exception {
+        try (var dir = new ByteBuffersDirectory(); var writer = new IndexWriter(dir, new IndexWriterConfig(new StandardAnalyzer()))) {
+            var doc = new Document();
+            doc.add(new StringField("tenant", "a", Field.Store.NO));
+            for (String name : Set.of("body", "private")) {
+                doc.add(new TextField(name, "blue blue", Field.Store.NO));
+                doc.add(new StringField("_field_names", name, Field.Store.NO));
+            }
+            writer.addDocument(doc);
+            try (var index = DirectoryReader.open(writer)) {
+                var raw = index.leaves().getFirst().reader();
+                var role = new RoleV7.Index();
+                role.setFls(java.util.List.of("!private"));
+                var restricted = wrap(
+                    raw,
+                    "a",
+                    FieldMasking.FieldMaskingRule.ALLOW_ALL,
+                    new VisibleFieldStatsCache(),
+                    FieldPrivileges.FlsRule.from(role)
+                );
+                assertEquals(1, restricted.numDocs());
+                assertFalse(restricted.terms("body") instanceof VisibleTerms);
+                assertEquals(2, restricted.terms("body").getSumTotalTermFreq());
+                assertNull(restricted.terms("private"));
+                assertEquals(1, restricted.terms("_field_names").size());
+                assertEquals("body", restricted.terms("_field_names").iterator().next().utf8ToString());
+                var masked = wrap(raw, "a", FieldMasking.FieldMaskingRule.of(FieldMasking.Config.DEFAULT, "body"));
+                assertNull(masked.terms("body"));
+            }
+        }
+    }
+
+    @Test
+    public void countsShortAndLongPostingsAgainstTheSamePopulation() throws IOException {
+        try (var dir = new ByteBuffersDirectory(); var writer = new IndexWriter(dir, new IndexWriterConfig(new StandardAnalyzer()))) {
+            add(writer, "a", "common rare rare");
+            add(writer, "a", "common");
+            add(writer, "b", "common rare hidden");
+            try (var index = DirectoryReader.open(writer)) {
+                var reader = wrap(index.leaves().getFirst().reader(), "a", FieldMasking.FieldMaskingRule.ALLOW_ALL);
+                Terms terms = reader.terms("body");
+                assertEquals(2, terms.size());
+                assertEquals(2, terms.getDocCount());
+                assertEquals(3, terms.getSumDocFreq());
+                assertEquals(4, terms.getSumTotalTermFreq());
+                TermsEnum iterator = terms.iterator();
+                assertTrue(iterator.seekExact(new BytesRef("rare")));
+                assertEquals(1, iterator.docFreq());
+                assertEquals(2, iterator.totalTermFreq());
+                assertFalse(iterator.seekExact(new BytesRef("hidden")));
+                assertTrue(iterator.seekExact(new BytesRef("common")));
+                assertEquals(2, iterator.docFreq());
+                assertEquals(2, iterator.totalTermFreq());
+            }
+        }
     }
 
     @Test
@@ -134,6 +203,9 @@ public class VisibleTermsTest {
                     var refreshed = after.leaves().getFirst().reader();
                     assertSame(raw.getCoreCacheHelper().getKey(), refreshed.getCoreCacheHelper().getKey());
                     var current = wrap(refreshed, "a", FieldMasking.FieldMaskingRule.ALLOW_ALL, cache);
+                    // All remaining live docs are visible, but Lucene still counts the deleted postings.
+                    assertEquals(4, refreshed.terms("body").getSumTotalTermFreq());
+                    assertEquals(1, current.terms("body").getSumTotalTermFreq());
                     assertNotSame(a.getStats(), current.terms("body").getStats());
                     assertNull(wrap(refreshed, "b", FieldMasking.FieldMaskingRule.ALLOW_ALL, cache).terms("body"));
                 }
