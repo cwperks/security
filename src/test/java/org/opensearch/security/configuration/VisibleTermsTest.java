@@ -72,7 +72,7 @@ public class VisibleTermsTest {
         writer.addDocument(document);
     }
 
-    private static LeafReader wrap(LeafReader leaf, String tenant, FieldMasking.FieldMaskingRule masking) {
+    static LeafReader wrap(LeafReader leaf, String tenant, FieldMasking.FieldMaskingRule masking) {
         return wrap(leaf, tenant, masking, new VisibleFieldStatsCache());
     }
 
