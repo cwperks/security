@@ -1156,6 +1156,7 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
                 log.info("Security plugin started listening to operations on resource-index {}", indexModule.getIndex().getName());
             }
 
+            final boolean projectValues = SecuritySettings.DLS_DOC_VALUES.get(settings);
             indexModule.forceQueryCacheProvider((indexSettings, nodeCache) -> new QueryCache() {
 
                 @Override
@@ -1176,6 +1177,14 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
                 @Override
                 public Weight doCache(Weight weight, QueryCachingPolicy policy) {
                     try {
+                        // A projected dictionary belongs to the DLS reader, never to the physical segment.
+                        if (projectValues) {
+                            var context = dlsFlsBaseContext.getPrivilegesEvaluationContext();
+                            if (context != null
+                                && !dlsFlsBaseContext.config().getDocumentPrivileges().isUnrestricted(context, index().getName())) {
+                                return weight;
+                            }
+                        }
                         if (dlsFlsValve.hasFlsOrFieldMasking(index().getName())) {
                             // Do not cache
                             return weight;
@@ -2708,6 +2717,7 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
 
             settings.add(SecuritySettings.USER_ATTRIBUTE_SERIALIZATION_ENABLED_SETTING);
             settings.add(SecuritySettings.DLS_WRITE_BLOCKED);
+            settings.add(SecuritySettings.DLS_DOC_VALUES);
             settings.add(DlsFlsValveImpl.Mode.SETTING);
 
             settings.add(Setting.groupSetting(ConfigConstants.OPENSEARCH_SECURITY_DLS_REQUEST_HEADERS_CONFIG + ".", Property.NodeScope

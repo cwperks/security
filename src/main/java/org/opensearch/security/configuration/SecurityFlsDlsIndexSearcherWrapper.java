@@ -47,12 +47,14 @@ import org.opensearch.security.privileges.dlsfls.DlsRestriction;
 import org.opensearch.security.privileges.dlsfls.FieldMasking;
 import org.opensearch.security.privileges.dlsfls.FieldPrivileges;
 import org.opensearch.security.support.ConfigConstants;
+import org.opensearch.security.support.SecuritySettings;
 
 public class SecurityFlsDlsIndexSearcherWrapper extends SystemIndexSearcherWrapper {
 
     public final Logger log = LogManager.getLogger(this.getClass());
 
     private final Set<String> metaFields;
+    private final boolean projectValues;
     public static final Set<String> META_FIELDS_BEFORE_7DOT8 = Collections.unmodifiableSet(
         new HashSet<>(Arrays.asList("_timestamp", "_ttl", "_type"))
     );
@@ -92,6 +94,7 @@ public class SecurityFlsDlsIndexSearcherWrapper extends SystemIndexSearcherWrapp
             metadataFieldsCopy.addAll(META_FIELDS_BEFORE_7DOT8);
         }
         metaFields = metadataFieldsCopy;
+        projectValues = SecuritySettings.DLS_DOC_VALUES.get(settings);
         ciol.setIs(indexService);
         this.clusterService = clusterService;
         this.indexService = indexService;
@@ -133,7 +136,8 @@ public class SecurityFlsDlsIndexSearcherWrapper extends SystemIndexSearcherWrapp
                 auditlog,
                 FieldMasking.FieldMaskingRule.ALLOW_ALL,
                 shardId,
-                metaFields
+                metaFields,
+                false
             );
         }
 
@@ -194,7 +198,13 @@ public class SecurityFlsDlsIndexSearcherWrapper extends SystemIndexSearcherWrapp
                 );
             }
 
-            return new DlsFlsFilterLeafReader.DlsFlsDirectoryReader(
+            String action = threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_ACTION_NAME);
+            boolean project = projectValues
+                && dlsQuery != null
+                && fmRule.isAllowAll()
+                && action != null
+                && action.startsWith("indices:data/read/search");
+            var restricted = new DlsFlsFilterLeafReader.DlsFlsDirectoryReader(
                 reader,
                 flsRule,
                 dlsQuery,
@@ -204,9 +214,14 @@ public class SecurityFlsDlsIndexSearcherWrapper extends SystemIndexSearcherWrapp
                 auditlog,
                 fmRule,
                 shardId,
-                metaFields
+                metaFields,
+                project
             );
 
+            if (project) {
+                return VisibleDocValuesReader.wrap(restricted);
+            }
+            return restricted;
         } catch (PrivilegesEvaluationException e) {
             log.error("Error while evaluating DLS/FLS for {}", this.index.getName(), e);
             throw new OpenSearchException("Error while evaluating DLS/FLS", e);
