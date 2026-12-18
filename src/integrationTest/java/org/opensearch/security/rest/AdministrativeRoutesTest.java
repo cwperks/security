@@ -24,6 +24,7 @@ import org.opensearch.common.settings.IndexScopedSettings;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.settings.SettingsFilter;
 import org.opensearch.rest.NamedRoute;
+import org.opensearch.rest.RestChannel;
 import org.opensearch.rest.RestController;
 import org.opensearch.rest.RestHandler;
 import org.opensearch.rest.RestRequest;
@@ -37,6 +38,7 @@ import org.opensearch.transport.client.node.NodeClient;
 
 import static org.opensearch.rest.RestHandler.Route.Property.ADMINISTRATIVE;
 import static org.opensearch.rest.RestRequest.Method.GET;
+import static org.opensearch.rest.RestRequest.Method.POST;
 import static org.opensearch.test.framework.TestSecurityConfig.AuthcDomain.AUTHC_HTTPBASIC_INTERNAL;
 import static org.junit.Assert.assertEquals;
 
@@ -80,6 +82,16 @@ public class AdministrativeRoutesTest {
             assertEquals(403, actionOnly.get(item).getStatusCode());
             assertEquals(200, admin.get(summary).getStatusCode());
             assertEquals(200, actionOnly.get(summary).getStatusCode());
+        }
+    }
+
+    @Test
+    public void onlyPostRequiresAdministrativeRoleOnSharedPath() {
+        String path = BASE + "/ordinary";
+        try (TestRestClient admin = cluster.getRestClient(REST_ADMIN); TestRestClient actionOnly = cluster.getRestClient(ACTION_ONLY)) {
+            assertEquals(200, actionOnly.get(path).getStatusCode());
+            assertEquals(403, actionOnly.post(path).getStatusCode());
+            assertEquals(200, admin.post(path).getStatusCode());
         }
     }
 
@@ -133,9 +145,16 @@ public class AdministrativeRoutesTest {
                 }
 
                 @Override
+                public void handlePost(RestChannel channel, RestRequest request, NodeClient client) {
+                    // Both methods execute the same transport action. Only the route requirements differ.
+                    handleGet(channel, request, client);
+                }
+
+                @Override
                 public List<Route> routes() {
                     return List.of(
                         new Route(GET, "/" + BASE + "/ordinary"),
+                        new Route(POST, "/" + BASE + "/ordinary", ADMINISTRATIVE),
                         new Route(GET, "/" + BASE + "/admin/{id}", ADMINISTRATIVE),
                         new NamedRoute.Builder().method(GET)
                             .path("/" + BASE + "/admin/summary")
