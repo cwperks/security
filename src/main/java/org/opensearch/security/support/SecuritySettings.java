@@ -60,6 +60,14 @@ public class SecuritySettings {
         Setting.Property.Filtered
     );
 
+    /** Experimental. Restrict BM25 statistics to documents admitted by filter-level DLS. */
+    public static final Setting<Boolean> DLS_FILTERED_STATISTICS = Setting.boolSetting(
+        ConfigConstants.SECURITY_SETTINGS_PREFIX + "dls.filter_level.filtered_statistics.enabled",
+        false,
+        Setting.Property.NodeScope,
+        Setting.Property.Filtered
+    );
+
     public static final Setting<Boolean> DLS_WRITE_BLOCKED = Setting.boolSetting(
         ConfigConstants.SECURITY_DLS_WRITE_BLOCKED,
         false,
