@@ -72,6 +72,18 @@ public class AdministrativeRoutesTest {
     }
 
     @Test
+    public void routeMetadataIsIndependentOfParameterValues() {
+        String item = BASE + "/admin/red%20blue?id=other";
+        String summary = BASE + "/admin/summary?id=other";
+        try (TestRestClient admin = cluster.getRestClient(REST_ADMIN); TestRestClient actionOnly = cluster.getRestClient(ACTION_ONLY)) {
+            assertEquals(200, admin.get(item).getStatusCode());
+            assertEquals(403, actionOnly.get(item).getStatusCode());
+            assertEquals(200, admin.get(summary).getStatusCode());
+            assertEquals(200, actionOnly.get(summary).getStatusCode());
+        }
+    }
+
+    @Test
     public void backendRoleNameAloneDoesNotGrantAccess() {
         try (TestRestClient client = cluster.getRestClient(BACKEND_ROLE_ONLY)) {
             assertEquals(403, client.get(BASE + "/admin/one").getStatusCode());
@@ -125,6 +137,11 @@ public class AdministrativeRoutesTest {
                     return List.of(
                         new Route(GET, "/" + BASE + "/ordinary"),
                         new Route(GET, "/" + BASE + "/admin/{id}", ADMINISTRATIVE),
+                        new NamedRoute.Builder().method(GET)
+                            .path("/" + BASE + "/admin/summary")
+                            .uniqueName("cluster:admin/administrative_test/summary")
+                            .legacyActionNames(Set.of(ACTION))
+                            .build(),
                         new NamedRoute.Builder().method(GET)
                             .path("/" + BASE + "/named")
                             .uniqueName("cluster:admin/administrative_test/get")
