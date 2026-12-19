@@ -124,6 +124,8 @@ public final class AuditMessage {
     public static final String IS_ADMIN_DN = "audit_request_effective_user_is_admin";
     public static final String PRIVILEGE = "audit_request_privilege";
 
+    public static final String TASK_OUTCOME = "audit_task_outcome";
+    public static final String TASK_DURATION_MS = "audit_task_duration_ms";
     public static final String TASK_ID = "audit_trace_task_id";
     public static final String TASK_PARENT_ID = "audit_trace_task_parent_id";
 
@@ -444,6 +446,11 @@ public final class AuditMessage {
         if (resolvedIndices != null && resolvedIndices.length > 0) {
             auditInfo.put(RESOLVED_INDICES, resolvedIndices);
         }
+    }
+
+    public void addTaskCompletion(String outcome, long durationMillis) {
+        auditInfo.put(TASK_OUTCOME, outcome);
+        auditInfo.put(TASK_DURATION_MS, durationMillis);
     }
 
     public void addTaskId(long id) {

@@ -18,6 +18,13 @@ import org.opensearch.core.xcontent.XContentBuilder;
 
 public class AuditFilters implements ToXContentObject {
 
+    private List<String> taskActions;
+
+    public AuditFilters taskCompletion(String... actions) {
+        taskActions = List.of(actions);
+        return this;
+    }
+
     private Boolean enabledRest;
 
     private Boolean enabledTransport;
@@ -128,6 +135,9 @@ public class AuditFilters implements ToXContentObject {
     @Override
     public XContentBuilder toXContent(XContentBuilder xContentBuilder, Params params) throws IOException {
         xContentBuilder.startObject();
+        if (taskActions != null) {
+            xContentBuilder.startObject("task_completion_audit").field("enabled", true).field("actions", taskActions).endObject();
+        }
         xContentBuilder.field("enable_rest", enabledRest);
         xContentBuilder.field("enable_transport", enabledTransport);
         xContentBuilder.field("resolve_indices", resolveIndices);

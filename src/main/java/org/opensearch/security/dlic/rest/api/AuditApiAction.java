@@ -162,6 +162,7 @@ public class AuditApiAction extends AbstractApiAction {
             AuditCategory.GRANTED_PRIVILEGES,
             AuditCategory.MISSING_PRIVILEGES,
             AuditCategory.INDEX_EVENT,
+            AuditCategory.TASK_COMPLETED,
             AuditCategory.OPENDISTRO_SECURITY_INDEX_ATTEMPT,
             AuditCategory.CLUSTER_SETTINGS_CHANGED,
             AuditCategory.INDEX_SETTINGS_CHANGED,

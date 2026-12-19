@@ -50,6 +50,22 @@ import static org.junit.Assert.assertTrue;
 public class AuditConfigFilterTest {
 
     @Test
+    public void taskCompletionRequiresOptInAndExactActionName() {
+        String action = "indices:data/read/search";
+        assertFalse(AuditConfig.Filter.from(Map.of()).auditsTask(action));
+        assertFalse(taskFilter(false, List.of(action)).auditsTask(action));
+        assertFalse(taskFilter(true, List.of()).auditsTask(action));
+        var filter = taskFilter(true, List.of(action, "cluster:admin/opensearch/ppl"));
+        assertTrue(filter.auditsTask(action));
+        assertTrue(filter.auditsTask("cluster:admin/opensearch/ppl"));
+        assertFalse(filter.auditsTask(action + "[phase/query]"));
+    }
+
+    private static AuditConfig.Filter taskFilter(boolean enabled, List<String> actions) {
+        return AuditConfig.Filter.from(Map.of("task_completion_audit", Map.of("enabled", enabled, "actions", actions)));
+    }
+
+    @Test
     public void testSampleConfigEnablesRestAndTransportByDefault() throws Exception {
         final String yaml = Files.readString(Path.of(PROJECT_ROOT_RELATIVE_PATH, "config", "audit.yml"));
         final var mapper = DefaultObjectMapper.yamlMapper()

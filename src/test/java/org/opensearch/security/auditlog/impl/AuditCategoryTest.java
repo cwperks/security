@@ -71,6 +71,7 @@ public class AuditCategoryTest {
                             "API_TOKEN_WRITE",
                             "REQUEST_AUDIT",
                             "TRANSPORT_AUDIT",
+                            "TASK_COMPLETED",
                             "RESOURCE_ACCESS_GRANTED",
                             "RESOURCE_ACCESS_DENIED",
                             "RESOURCE_SHARING_CHANGED"

@@ -27,6 +27,8 @@ import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 import java.util.SortedSet;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
@@ -82,6 +84,8 @@ import org.opensearch.security.support.WildcardMatcher;
 import org.opensearch.security.user.User;
 import org.opensearch.security.user.UserFactory;
 import org.opensearch.tasks.Task;
+import org.opensearch.tasks.TaskManager;
+import org.opensearch.tasks.TaskOutcome;
 import org.opensearch.threadpool.ThreadPool;
 import org.opensearch.transport.TransportRequest;
 
@@ -412,6 +416,58 @@ public abstract class AbstractAuditLog implements AuditLog {
             enrichWithUserContext(msg, resolvedUser);
             save(msg);
         });
+    }
+
+    /** Task completion can run on a different thread. Retain only the audit fields captured at registration. */
+    public TaskManager.TaskEventListeners taskCompletionListener() {
+        return new TaskManager.TaskEventListeners() {
+            private record Caller(String name, Origin origin, String requestId) {
+            }
+
+            private final ConcurrentHashMap<Long, Caller> callers = new ConcurrentHashMap<>();
+
+            @Override
+            public void onTaskRegistered(Task task) {
+                if (auditConfigFilter == null || !auditConfigFilter.auditsTask(task.getAction())) {
+                    return;
+                }
+                // Registration can precede inbound transport authentication. Only use an already established identity.
+                User user = getThreadContext().getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER);
+                if (user != null && shouldAudit(task, user.getName())) {
+                    callers.put(
+                        task.getId(),
+                        new Caller(user.getName(), getOrigin(), getThreadContext().getTransient(ConfigConstants.SECURITY_AUDIT_REQUEST_ID))
+                    );
+                }
+            }
+
+            private boolean shouldAudit(Task task, String user) {
+                return auditConfigFilter.auditsTask(task.getAction())
+                    && !auditConfigFilter.isRequestAuditDisabled(task.getAction())
+                    && checkTransportFilter(AuditCategory.TASK_COMPLETED, task.getAction(), user, null);
+            }
+
+            @Override
+            public void onTaskCompleted(Task task, TaskOutcome outcome) {
+                Caller caller = callers.remove(task.getId());
+                if (caller == null || !shouldAudit(task, caller.name())) {
+                    return;
+                }
+                AuditMessage msg = new AuditMessage(AuditCategory.TASK_COMPLETED, clusterService, caller.origin(), Origin.TRANSPORT);
+                msg.addEffectiveUser(caller.name());
+                msg.addAction(task.getAction());
+                msg.addTaskId(task.getId());
+                if (task.getParentTaskId().isSet()) {
+                    msg.addTaskParentId(task.getParentTaskId().toString());
+                }
+                msg.addTaskCompletion(outcome.name(), TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - task.getStartTimeNanos()));
+                // Do not associate a completion thread's request ID or credentials with this event or the audit sink's writes.
+                try (ThreadContext.StoredContext ignored = getThreadContext().stashContext()) {
+                    msg.addRequestId(caller.requestId());
+                    save(msg);
+                }
+            }
+        };
     }
 
     @Override
