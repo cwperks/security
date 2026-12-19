@@ -58,6 +58,7 @@ public class SecurityFlsDlsIndexSearcherWrapper extends SystemIndexSearcherWrapp
     );
     private final ClusterService clusterService;
     private final IndexService indexService;
+    private final VisibleFieldStatsCache statsCache;
     private final AuditLog auditlog;
     private final LongSupplier nowInMillis;
     private final Supplier<DlsFlsProcessedConfig> dlsFlsProcessedConfigSupplier;
@@ -73,7 +74,8 @@ public class SecurityFlsDlsIndexSearcherWrapper extends SystemIndexSearcherWrapp
         final PrivilegesConfiguration privilegesConfiguration,
         final RoleMapper roleMapper,
         final Supplier<DlsFlsProcessedConfig> dlsFlsProcessedConfigSupplier,
-        final DlsFlsBaseContext dlsFlsBaseContext
+        final DlsFlsBaseContext dlsFlsBaseContext,
+        VisibleFieldStatsCache statsCache
     ) {
         super(indexService, settings, adminDNs, privilegesConfiguration, roleMapper);
         Set<String> metadataFieldsCopy;
@@ -95,6 +97,7 @@ public class SecurityFlsDlsIndexSearcherWrapper extends SystemIndexSearcherWrapp
         ciol.setIs(indexService);
         this.clusterService = clusterService;
         this.indexService = indexService;
+        this.statsCache = statsCache;
         this.auditlog = auditlog;
         // Read the flag from the node-global base context, which is kept current by a cluster settings
         // consumer in DlsFlsValveImpl. The supplier is evaluated per query (when the DLS QueryShardContext
@@ -133,7 +136,8 @@ public class SecurityFlsDlsIndexSearcherWrapper extends SystemIndexSearcherWrapp
                 auditlog,
                 FieldMasking.FieldMaskingRule.ALLOW_ALL,
                 shardId,
-                metaFields
+                metaFields,
+                null
             );
         }
 
@@ -204,7 +208,8 @@ public class SecurityFlsDlsIndexSearcherWrapper extends SystemIndexSearcherWrapp
                 auditlog,
                 fmRule,
                 shardId,
-                metaFields
+                metaFields,
+                statsCache
             );
 
         } catch (PrivilegesEvaluationException e) {

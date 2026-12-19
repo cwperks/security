@@ -108,6 +108,7 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
     private final ClusterService clusterService;
     private final ThreadContext threadContext;
     private final Mode mode;
+    private final boolean scopedStatistics;
     private final NamedXContentRegistry namedXContentRegistry;
     private final DlsFlsBaseContext dlsFlsBaseContext;
     private final FieldMasking.Config fieldMaskingConfig;
@@ -133,6 +134,7 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
         this.clusterService = clusterService;
         this.threadContext = threadPool.getThreadContext();
         this.mode = Mode.get(settings);
+        this.scopedStatistics = SecuritySettings.LUCENE_DLS_STATISTICS.get(settings);
         this.namedXContentRegistry = namedXContentRegistry;
         this.fieldMaskingConfig = FieldMasking.Config.fromSettings(settings);
         this.dlsFlsBaseContext = dlsFlsBaseContext;
@@ -579,6 +581,10 @@ public class DlsFlsValveImpl implements DlsFlsRequestValve {
                     (q) -> new ConstantScoreQuery(q)
                 );
 
+                if (scopedStatistics) {
+                    // Keep role matches out of the user's score while retaining the mandatory DLS predicate.
+                    queryBuilder = new BooleanQuery.Builder().add(queryBuilder.build(), Occur.FILTER);
+                }
                 queryBuilder.add(searchContext.parsedQuery().query(), Occur.MUST);
 
                 searchContext.parsedQuery(new ParsedQuery(queryBuilder.build()));
