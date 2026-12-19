@@ -111,6 +111,22 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
         final ShardId shardId,
         final Set<String> metaFields
     ) {
+        this(delegate, flsRule, dlsQuery, indexService, threadContext, clusterService, auditlog, fmRule, shardId, metaFields, false);
+    }
+
+    DlsFlsFilterLeafReader(
+        final LeafReader delegate,
+        final FieldPrivileges.FlsRule flsRule,
+        final Query dlsQuery,
+        final IndexService indexService,
+        final ThreadContext threadContext,
+        final ClusterService clusterService,
+        final AuditLog auditlog,
+        final FieldMasking.FieldMaskingRule fmRule,
+        final ShardId shardId,
+        final Set<String> metaFields,
+        boolean projectValues
+    ) {
         super(delegate);
 
         this.indexService = indexService;
@@ -125,7 +141,9 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
 
         try {
             this.visibleFieldInfos = buildVisibleFieldInfos(delegate.getFieldInfos());
-            dge = new DlsGetEvaluator(dlsQuery, in, dlsQuery != null && applyDlsHere());
+            // Searches normally apply DLS later as a query filter. DocValues need the same
+            // population when the reader opens, before field data builds its dictionary.
+            dge = new DlsGetEvaluator(dlsQuery, in, dlsQuery != null && (projectValues || applyDlsHere()), projectValues);
         } catch (IOException e) {
             throw ExceptionsHelper.convertToOpenSearchException(e);
         }
@@ -199,7 +217,7 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
         private final CacheHelper readerCacheHelper;
         private final boolean hasDeletions;
 
-        public DlsGetEvaluator(final Query dlsQuery, final LeafReader in, boolean applyDlsHere) throws IOException {
+        public DlsGetEvaluator(final Query dlsQuery, final LeafReader in, boolean applyDlsHere, boolean projectValues) throws IOException {
             if (dlsQuery != null && applyDlsHere) {
                 // borrowed from Apache Lucene (Copyright Apache Software Foundation (ASF))
                 // https://github.com/apache/lucene-solr/blob/branch_6_3/lucene/misc/src/java/org/apache/lucene/index/PKIndexSplitter.java
@@ -227,9 +245,9 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
                 }
 
                 liveBits = bits;
-                numDocs = in.numDocs();
+                numDocs = projectValues ? bits.cardinality() : in.numDocs();
                 readerCacheHelper = null;
-                hasDeletions = true;
+                hasDeletions = !projectValues || numDocs < maxDoc;
 
             } else {
                 // no dls or handled in a different place
@@ -242,7 +260,7 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
 
         // return null means no hidden docs
         public Bits getLiveDocs() {
-            return liveBits;
+            return hasDeletions ? liveBits : null;
         }
 
         public int numDocs() {
@@ -270,6 +288,8 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
         private final ShardId shardId;
         private final Set<String> metaFields;
 
+        private final boolean projectValues;
+
         public DlsFlsSubReaderWrapper(
             final FieldPrivileges.FlsRule flsRule,
             final Query dlsQuery,
@@ -279,7 +299,8 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
             final AuditLog auditlog,
             final FieldMasking.FieldMaskingRule fmRule,
             ShardId shardId,
-            final Set<String> metaFields
+            final Set<String> metaFields,
+            boolean projectValues
         ) {
             this.flsRule = flsRule;
             this.dlsQuery = dlsQuery;
@@ -290,6 +311,7 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
             this.fmRule = fmRule;
             this.shardId = shardId;
             this.metaFields = metaFields;
+            this.projectValues = projectValues;
         }
 
         @Override
@@ -304,7 +326,8 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
                 auditlog,
                 fmRule,
                 shardId,
-                metaFields
+                metaFields,
+                projectValues
             );
         }
 
@@ -321,6 +344,7 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
         private final FieldMasking.FieldMaskingRule fmRule;
         private final ShardId shardId;
         private final Set<String> metaFields;
+        private final boolean projectValues;
 
         public DlsFlsDirectoryReader(
             final DirectoryReader in,
@@ -332,7 +356,8 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
             final AuditLog auditlog,
             final FieldMasking.FieldMaskingRule fmRule,
             ShardId shardId,
-            final Set<String> metaFields
+            final Set<String> metaFields,
+            boolean projectValues
         ) throws IOException {
             super(
                 in,
@@ -345,7 +370,8 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
                     auditlog,
                     fmRule,
                     shardId,
-                    metaFields
+                    metaFields,
+                    projectValues
                 )
             );
             this.flsRule = flsRule;
@@ -357,6 +383,7 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
             this.fmRule = fmRule;
             this.shardId = shardId;
             this.metaFields = metaFields;
+            this.projectValues = projectValues;
         }
 
         @Override
@@ -371,7 +398,8 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
                 auditlog,
                 fmRule,
                 shardId,
-                metaFields
+                metaFields,
+                projectValues
             );
         }
 
