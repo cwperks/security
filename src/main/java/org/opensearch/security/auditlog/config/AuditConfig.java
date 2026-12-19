@@ -151,6 +151,26 @@ public class AuditConfig {
 
         private volatile boolean isRestApiAuditEnabled;
         private volatile boolean isTransportApiAuditEnabled;
+        @JsonProperty("task_completion_audit")
+        private TaskCompletion taskCompletion;
+
+        public record TaskCompletion(boolean enabled, Set<String> actions) {
+            static TaskCompletion parse(Object value) {
+                if (!(value instanceof Map<?, ?> config)
+                    || !Set.of("enabled", "actions").containsAll(config.keySet())
+                    || !(config.get("enabled") instanceof Boolean enabled)
+                    || !(config.get("actions") instanceof List<?> actions)
+                    || actions.stream().anyMatch(action -> !(action instanceof String name) || name.isBlank())) {
+                    throw new IllegalArgumentException("Expected task_completion_audit with a boolean enabled and a list of action names");
+                }
+                return new TaskCompletion(enabled, Set.copyOf(actions.stream().map(String.class::cast).toList()));
+            }
+        }
+
+        public boolean auditsTask(String action) {
+            return taskCompletion != null && taskCompletion.enabled() && taskCompletion.actions().contains(action);
+        }
+
         private volatile boolean resolveBulkRequests;
         private volatile boolean logRequestBody;
         private volatile boolean resolveIndices;
@@ -340,6 +360,9 @@ public class AuditConfig {
                 disabledTransportCategories,
                 disabledCategories
             );
+            if (properties.containsKey("task_completion_audit")) {
+                filter.taskCompletion = TaskCompletion.parse(properties.get("task_completion_audit"));
+            }
             filter.setActionGroups(actionGroupsFromConfig);
             filter.setBodyLoggingExclusions(bodyExclusions);
             return filter;

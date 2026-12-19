@@ -12,6 +12,8 @@
 package org.opensearch.security.auditlog.impl;
 
 import java.net.InetSocketAddress;
+import java.util.List;
+import java.util.Map;
 
 import org.junit.Before;
 import org.junit.BeforeClass;
@@ -23,10 +25,14 @@ import org.opensearch.cluster.node.DiscoveryNode;
 import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.core.common.transport.TransportAddress;
+import org.opensearch.core.tasks.TaskId;
 import org.opensearch.security.auditlog.AuditTestUtils;
+import org.opensearch.security.auditlog.config.AuditConfig;
 import org.opensearch.security.auditlog.integration.TestAuditlogImpl;
 import org.opensearch.security.support.ConfigConstants;
 import org.opensearch.security.user.User;
+import org.opensearch.tasks.Task;
+import org.opensearch.tasks.TaskOutcome;
 import org.opensearch.threadpool.ThreadPool;
 
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -60,6 +66,42 @@ public class IgnoreAuditUsersTest {
     public static void initSearchRequest() {
         sr = new SearchRequest();
         sr.indices("index1", "logstash*");
+    }
+
+    @Test
+    public void taskCompletionUsesTheRegisteringUserAndRestoresTheCompletionContext() throws Exception {
+        String action = "indices:data/read/search";
+        Settings settings = Settings.builder().put("plugins.security.audit.type", TestAuditlogImpl.class.getName()).build();
+        ThreadPool pool = newThreadPool(ConfigConstants.OPENDISTRO_SECURITY_USER, new User(nonIgnoreUser));
+        try (var audit = AuditTestUtils.createAuditLog(settings, null, null, pool, null, cs)) {
+            audit.onAuditConfigFilterChanged(
+                AuditConfig.Filter.from(
+                    Map.of(
+                        "ignore_users",
+                        List.of(ignoreUser),
+                        "task_completion_audit",
+                        Map.of("enabled", true, "actions", List.of(action))
+                    )
+                )
+            );
+            var listener = audit.taskCompletionListener();
+            Task first = new Task(1, "transport", action, "", TaskId.EMPTY_TASK_ID, Map.of());
+            Task second = new Task(2, "transport", action, "", TaskId.EMPTY_TASK_ID, Map.of());
+            TestAuditlogImpl.clear();
+            listener.onTaskRegistered(first);
+            var context = pool.getThreadContext();
+            try (var ignored = context.stashContext()) {
+                context.putTransient(ConfigConstants.OPENDISTRO_SECURITY_USER, ignoreUserObj);
+                listener.onTaskRegistered(second);
+                listener.onTaskCompleted(first, TaskOutcome.SUCCESS);
+                assertThat(context.getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER), is(ignoreUserObj));
+            }
+            listener.onTaskCompleted(second, TaskOutcome.SUCCESS);
+            assertThat(TestAuditlogImpl.messages.size(), is(1));
+            assertThat(TestAuditlogImpl.messages.get(0).getEffectiveUser(), is(nonIgnoreUser));
+        } finally {
+            pool.shutdown();
+        }
     }
 
     @Test
