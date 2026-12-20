@@ -44,6 +44,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -112,6 +113,7 @@ public class SecurityRestFilterUnitTests extends LuceneTestCase {
 
         doReturn(false).when(filterSpy).userIsSuperAdmin(any(), any());
 
+        doNothing().when(filterSpy).authorizeRequest(any(), any(), any());
         wrappedRestHandler.handleRequest(mock(RestRequest.class), mock(RestChannel.class), mock(NodeClient.class));
 
         verify(testRestHandlerSpy).handleRequest(any(), any(), any());
@@ -182,8 +184,6 @@ public class SecurityRestFilterUnitTests extends LuceneTestCase {
         when(request.path()).thenReturn(path);
         return request;
     }
-
-    // unit tests for restPathMatches are in RestPathMatchesTests.java
 
     // --- Tests for sanitizeRequestId ---
 

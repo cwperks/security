@@ -30,7 +30,6 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.Collections;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -234,7 +233,7 @@ public class SecurityRestFilter {
                 return;
             }
 
-            authorizeRequest(delegate, filteredRequestChannel, user);
+            authorizeRequest(request.matchedRoute(), filteredRequestChannel, user);
             if (filteredRequestChannel.getQueuedResponse().isPresent()) {
                 channel.sendResponse(filteredRequestChannel.getQueuedResponse().get().asRestResponse());
                 return;
@@ -304,20 +303,17 @@ public class SecurityRestFilter {
      * permissions do not apply here. Admin-certificate requests bypass this method in the calling handler.
      * Unmarked routes retain their existing authorization behavior.
      *
-     * @param original REST handler originating request
+     * @param route route selected by the REST controller before dispatch
      * @param request security representation of request metadata
      * @param user authenticated user
      */
-    void authorizeRequest(RestHandler original, SecurityRequestChannel request, User user) {
-        List<RestHandler.Route> restRoutes = original.routes();
-        Optional<RestHandler.Route> handler = restRoutes.stream()
-            .filter(rh -> rh.getMethod().equals(request.method()))
-            .filter(rh -> restPathMatches(request.path(), rh.getPath()))
-            .findFirst();
+    void authorizeRequest(RestHandler.Route route, SecurityRequestChannel request, User user) {
+        // The controller has already matched the raw path. Decoded parameter values are not route metadata.
+        if (route == null) {
+            throw new IllegalStateException("REST authorization requires a matched route");
+        }
         // Administrative metadata adds a role gate; it does not replace route or transport action permissions.
-        if (handler.isPresent()
-            && handler.get().hasProperty(RestHandler.Route.Property.ADMINISTRATIVE)
-            && !evaluator.isRestAdmin(user, restAdminRoles)) {
+        if (route.hasProperty(RestHandler.Route.Property.ADMINISTRATIVE) && !evaluator.isRestAdmin(user, restAdminRoles)) {
             auditLog.logMissingPrivileges(request.path(), user == null ? null : user.getName(), request);
             request.queueForSending(
                 new SecurityResponse(
@@ -327,16 +323,10 @@ public class SecurityRestFilter {
             );
             return;
         }
-        final boolean routeSupportsRestAuthorization = handler.isPresent() && handler.get() instanceof NamedRoute;
-        if (routeSupportsRestAuthorization) {
-            PrivilegesEvaluatorResponse pres;
-            NamedRoute route = ((NamedRoute) handler.get());
-            // Check both route.actionNames() and route.name(). The presence of either is sufficient.
-            Set<String> actionNames = ImmutableSet.<String>builder()
-                .addAll(route.actionNames() != null ? route.actionNames() : Collections.emptySet())
-                .add(route.name())
-                .build();
-            pres = evaluator.evaluate(user, route.name(), actionNames);
+        if (route instanceof NamedRoute namedRoute) {
+            // The canonical name or any registered legacy name is sufficient.
+            Set<String> actionNames = ImmutableSet.<String>builder().addAll(namedRoute.actionNames()).add(namedRoute.name()).build();
+            PrivilegesEvaluatorResponse pres = evaluator.evaluate(user, namedRoute.name(), actionNames);
 
             if (log.isDebugEnabled()) {
                 log.debug(pres.toString());
@@ -345,7 +335,7 @@ public class SecurityRestFilter {
                 log.debug("Request has been granted");
                 auditLog.logGrantedPrivileges(user.getName(), request);
             } else {
-                auditLog.logMissingPrivileges(route.name(), user.getName(), request);
+                auditLog.logMissingPrivileges(namedRoute.name(), user.getName(), request);
                 String err = String.format("no permissions for %s and %s", pres.getMissingPrivileges(), user);
                 log.debug(err);
 
@@ -418,35 +408,6 @@ public class SecurityRestFilter {
     @Subscribe
     public void onAllowlistingSettingChanged(AllowlistingSettings allowlistingSettings) {
         this.allowlistingSettings = allowlistingSettings;
-    }
-
-    /**
-     * Determines if the request's path is a match for the configured handler path.
-     *
-     * @param requestPath The path from the {@link NamedRoute}
-     * @param handlerPath The path from the {@link RestHandler.Route}
-     * @return true if the request path matches the route
-     */
-    private boolean restPathMatches(String requestPath, String handlerPath) {
-        // Trim leading and trailing slashes
-        requestPath = requestPath.replaceAll("^/+", "").replaceAll("/+$", "");
-        handlerPath = handlerPath.replaceAll("^/+", "").replaceAll("/+$", "");
-        // Check exact match
-        if (handlerPath.equals(requestPath)) {
-            return true;
-        }
-        // Split path to evaluate named params
-        String[] handlerSplit = handlerPath.split("/");
-        String[] requestSplit = requestPath.split("/");
-        if (handlerSplit.length != requestSplit.length) {
-            return false;
-        }
-        for (int i = 0; i < handlerSplit.length; i++) {
-            if (!(handlerSplit[i].equals(requestSplit[i]) || (handlerSplit[i].startsWith("{") && handlerSplit[i].endsWith("}")))) {
-                return false;
-            }
-        }
-        return true;
     }
 
     /** Pre-compiled pattern for control character stripping — avoids recompilation on every call. */
