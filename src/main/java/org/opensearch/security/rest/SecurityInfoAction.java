@@ -33,7 +33,6 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 
-import com.google.common.collect.ImmutableList;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 import org.apache.lucene.util.RamUsageEstimator;
@@ -47,6 +46,7 @@ import org.opensearch.rest.BaseRestHandler;
 import org.opensearch.rest.BytesRestResponse;
 import org.opensearch.rest.RestChannel;
 import org.opensearch.rest.RestController;
+import org.opensearch.rest.RestParameter;
 import org.opensearch.rest.RestRequest;
 import org.opensearch.security.privileges.PrivilegesConfiguration;
 import org.opensearch.security.privileges.PrivilegesEvaluationContext;
@@ -65,15 +65,19 @@ import static org.opensearch.security.dlic.rest.support.Utils.addDeprecatedRoute
 import static org.opensearch.security.dlic.rest.support.Utils.addRoutesPrefix;
 
 public class SecurityInfoAction extends BaseRestHandler {
+    private static final RestParameter<Boolean> VERBOSE = RestParameter.boolParam("verbose");
+    private static final RestParameter<String> AUTH_TYPE = RestParameter.simpleString("auth_type");
+    private static final List<RestParameter<?>> PARAMETERS = List.of(VERBOSE, AUTH_TYPE);
+
     private static final List<Route> routes = addRoutesPrefix(
-        ImmutableList.of(new Route(GET, "/authinfo"), new Route(POST, "/authinfo")),
+        List.of(new Route(GET, "/authinfo", PARAMETERS), new Route(POST, "/authinfo", PARAMETERS)),
         PLUGIN_ROUTE_PREFIX
     );
 
     private static final List<DeprecatedRoute> deprecatedRoutes = addDeprecatedRoutesPrefix(
-        ImmutableList.of(
-            new DeprecatedRoute(GET, "/authinfo", OPENDISTRO_API_DEPRECATION_MESSAGE),
-            new DeprecatedRoute(POST, "/authinfo", OPENDISTRO_API_DEPRECATION_MESSAGE)
+        List.of(
+            new DeprecatedRoute(GET, "/authinfo", OPENDISTRO_API_DEPRECATION_MESSAGE, PARAMETERS),
+            new DeprecatedRoute(POST, "/authinfo", OPENDISTRO_API_DEPRECATION_MESSAGE, PARAMETERS)
         ),
         LEGACY_PLUGIN_ROUTE_PREFIX
     );
@@ -105,9 +109,9 @@ public class SecurityInfoAction extends BaseRestHandler {
 
     @Override
     protected RestChannelConsumer prepareRequest(RestRequest request, NodeClient client) throws IOException {
-        final boolean verbose = request.paramAsBoolean("verbose", false);
-        // need to consume `auth_type` param, without which a 500 is thrown on front-end
-        final String authType = request.param("auth_type", "");
+        final boolean verbose = request.param(VERBOSE, false);
+        // Accept auth_type for compatibility with clients that still send it.
+        request.param(AUTH_TYPE);
 
         return new RestChannelConsumer() {
 

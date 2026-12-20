@@ -87,6 +87,19 @@ public class DefaultApiAvailabilityIntegrationTest extends AbstractApiIntegratio
         }
     }
 
+    @Test
+    public void authInfoAcceptsAuthTypeAndValidatesVerbose() throws Exception {
+        try (TestRestClient client = localCluster.getRestClient(NEW_USER)) {
+            var response = client.post(securityPath("authinfo?auth_type=basic&verbose=false"));
+            assertThat(response, isOk());
+            assertThat(response.getBody(), !response.bodyAsJsonNode().has("size_of_user"));
+            var bareFlag = client.get(securityPath("authinfo?verbose"));
+            assertThat(bareFlag, isOk());
+            assertThat(bareFlag.getBody(), bareFlag.bodyAsJsonNode().has("size_of_user"));
+            assertThat(client.get(securityPath("authinfo?verbose=invalid")), isBadRequest());
+        }
+    }
+
     private void verifyAuthInfoApi(final TestRestClient client) throws Exception {
         for (boolean verbose : List.of(true, false)) {
 

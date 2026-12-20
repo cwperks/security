@@ -208,7 +208,7 @@ public class Utils {
                     .legacyActionNames(nr.actionNames())
                     .build();
             }
-            return new Route(r.getMethod(), p + r.getPath());
+            return new Route(r.getMethod(), p + r.getPath(), r.parameters());
         })).collect(ImmutableList.toImmutableList());
     }
 
@@ -231,7 +231,10 @@ public class Utils {
      */
     public static List<DeprecatedRoute> addDeprecatedRoutesPrefix(List<DeprecatedRoute> deprecatedRoutes, final String... prefixes) {
         return deprecatedRoutes.stream()
-            .flatMap(r -> Arrays.stream(prefixes).map(p -> new DeprecatedRoute(r.getMethod(), p + r.getPath(), r.getDeprecationMessage())))
+            .flatMap(
+                r -> Arrays.stream(prefixes)
+                    .map(p -> new DeprecatedRoute(r.getMethod(), p + r.getPath(), r.getDeprecationMessage(), r.parameters()))
+            )
             .collect(ImmutableList.toImmutableList());
     }
 
