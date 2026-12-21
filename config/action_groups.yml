@@ -1,3 +1,42 @@
 _meta:
   type: "actiongroups"
   config_version: 2
+
+manage_ism:
+  reserved: true
+  type: "index"
+  description: "Manage ISM on indices, including stopping replication"
+  allowed_actions:
+    - "indices:admin/opensearch/ism/*"
+    - "indices:internal/plugins/replication/index/stop"
+
+cross_cluster_replication_leader:
+  reserved: true
+  type: "index"
+  description: "Validate replication setup and read changes and file chunks from leader indices"
+  allowed_actions:
+    - "indices:admin/plugins/replication/index/setup/validate"
+    - "indices:data/read/plugins/replication/changes"
+    - "indices:data/read/plugins/replication/file_chunk"
+
+cross_cluster_replication_follower:
+  reserved: true
+  type: "index"
+  description: "Manage replication and apply changes to follower indices"
+  allowed_actions:
+    - "indices:admin/plugins/replication/index/pause"
+    - "indices:admin/plugins/replication/index/resume"
+    - "indices:admin/plugins/replication/index/setup/validate"
+    - "indices:admin/plugins/replication/index/start"
+    - "indices:admin/plugins/replication/index/status_check"
+    - "indices:admin/plugins/replication/index/stop"
+    - "indices:admin/plugins/replication/index/update"
+    - "indices:data/write/plugins/replication/changes"
+
+cross_cluster_search_remote:
+  reserved: true
+  type: "index"
+  description: "Discover shards and search indices on the remote cluster"
+  allowed_actions:
+    - "indices:admin/shards/search_shards"
+    - "indices:data/read/search"

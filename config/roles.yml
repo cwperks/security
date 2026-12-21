@@ -249,8 +249,7 @@ index_management_full_access:
     - index_patterns:
         - '*'
       allowed_actions:
-        - 'indices:admin/opensearch/ism/*'
-        - 'indices:internal/plugins/replication/index/stop'
+        - 'manage_ism'
 
 # Allows users to use all cross cluster replication functionality at leader cluster
 cross_cluster_replication_leader_full_access:
@@ -259,9 +258,7 @@ cross_cluster_replication_leader_full_access:
     - index_patterns:
         - '*'
       allowed_actions:
-        - "indices:admin/plugins/replication/index/setup/validate"
-        - "indices:data/read/plugins/replication/changes"
-        - "indices:data/read/plugins/replication/file_chunk"
+        - "cross_cluster_replication_leader"
 
 # Allows users to use all cross cluster replication functionality at follower cluster
 cross_cluster_replication_follower_full_access:
@@ -272,14 +269,7 @@ cross_cluster_replication_follower_full_access:
     - index_patterns:
         - '*'
       allowed_actions:
-        - "indices:admin/plugins/replication/index/pause"
-        - "indices:admin/plugins/replication/index/resume"
-        - "indices:admin/plugins/replication/index/setup/validate"
-        - "indices:admin/plugins/replication/index/start"
-        - "indices:admin/plugins/replication/index/status_check"
-        - "indices:admin/plugins/replication/index/stop"
-        - "indices:admin/plugins/replication/index/update"
-        - "indices:data/write/plugins/replication/changes"
+        - "cross_cluster_replication_follower"
 
 # Allows users to use all cross cluster search functionality at remote cluster
 cross_cluster_search_remote_full_access:
@@ -288,8 +278,7 @@ cross_cluster_search_remote_full_access:
     - index_patterns:
         - '*'
       allowed_actions:
-        - 'indices:admin/shards/search_shards'
-        - 'indices:data/read/search'
+        - 'cross_cluster_search_remote'
 
 # Allow users to operate query assistant
 query_assistant_access:
