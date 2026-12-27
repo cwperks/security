@@ -45,7 +45,8 @@ import org.opensearch.common.settings.Settings;
 import org.opensearch.core.common.Strings;
 import org.opensearch.secure_sm.AccessController;
 import org.opensearch.security.auth.AuthenticationContext;
-import org.opensearch.security.auth.AuthorizationBackend;
+import org.opensearch.security.auth.AuthorizationResult;
+import org.opensearch.security.auth.CacheableAuthorizationBackend;
 import org.opensearch.security.auth.ldap.util.ConfigConstants;
 import org.opensearch.security.auth.ldap.util.LdapHelper;
 import org.opensearch.security.auth.ldap.util.Utils;
@@ -56,7 +57,6 @@ import org.opensearch.security.auth.ldap2.SocketFactoryClassLoader;
 import org.opensearch.security.ssl.util.SSLConfigConstants;
 import org.opensearch.security.support.PemKeyReader;
 import org.opensearch.security.support.WildcardMatcher;
-import org.opensearch.security.user.User;
 
 import io.netty.util.internal.PlatformDependent;
 import org.ldaptive.BindConnectionInitializer;
@@ -86,7 +86,7 @@ import org.ldaptive.ssl.SslConfig;
 import static org.opensearch.security.ssl.SecureSSLSettings.SSLSetting.SECURITY_SSL_TRANSPORT_KEYSTORE_PASSWORD;
 import static org.opensearch.security.ssl.SecureSSLSettings.SSLSetting.SECURITY_SSL_TRANSPORT_TRUSTSTORE_PASSWORD;
 
-public class LDAPAuthorizationBackend implements AuthorizationBackend {
+public class LDAPAuthorizationBackend implements CacheableAuthorizationBackend {
 
     private static final AtomicInteger CONNECTION_COUNTER = new AtomicInteger();
     private static final List<String> DEFAULT_TLS_PROTOCOLS = ImmutableList.copyOf(SSLConfigConstants.ALLOWED_SSL_PROTOCOLS);
@@ -657,11 +657,7 @@ public class LDAPAuthorizationBackend implements AuthorizationBackend {
     }
 
     @Override
-    public User addRoles(User user, AuthenticationContext context) throws OpenSearchSecurityException {
-
-        if (user == null) {
-            return user;
-        }
+    public AuthorizationResult authorize(String username, AuthenticationContext context) throws OpenSearchSecurityException {
 
         String authenticatedUser;
         String originalUserName = context.getCredentials().getUsername();
@@ -670,7 +666,7 @@ public class LDAPAuthorizationBackend implements AuthorizationBackend {
 
         final boolean isDebugEnabled = log.isDebugEnabled();
         if (isDebugEnabled) {
-            log.debug("DBGTRACE (2): username: {} -> {}", user.getName(), Arrays.toString(user.getName().getBytes(StandardCharsets.UTF_8)));
+            log.debug("DBGTRACE (2): username: {} -> {}", username, Arrays.toString(username.getBytes(StandardCharsets.UTF_8)));
         }
 
         if (entry != null) {
@@ -678,7 +674,7 @@ public class LDAPAuthorizationBackend implements AuthorizationBackend {
             authenticatedUser = dn;
         } else {
             dn = null;
-            authenticatedUser = user.getName();
+            authenticatedUser = username;
         }
 
         if (isDebugEnabled) {
@@ -697,7 +693,6 @@ public class LDAPAuthorizationBackend implements AuthorizationBackend {
 
         final boolean isTraceEnabled = log.isTraceEnabled();
         if (isTraceEnabled) {
-            log.trace("user class: {}", user.getClass());
             log.trace("authenticatedUser: {}", authenticatedUser);
             log.trace("originalUserName: {}", originalUserName);
             log.trace("entry: {}", String.valueOf(entry));
@@ -708,7 +703,7 @@ public class LDAPAuthorizationBackend implements AuthorizationBackend {
             if (isDebugEnabled) {
                 log.debug("Skipped search roles of user {}/{}", authenticatedUser, originalUserName);
             }
-            return user;
+            return AuthorizationResult.EMPTY;
         }
 
         Connection connection = null;
@@ -744,14 +739,11 @@ public class LDAPAuthorizationBackend implements AuthorizationBackend {
                 } else {
 
                     if (isDebugEnabled) log.debug(
-                        "DBGTRACE (5): authenticatedUser="
-                            + user.getName()
-                            + " -> "
-                            + Arrays.toString(user.getName().getBytes(StandardCharsets.UTF_8))
+                        "DBGTRACE (5): authenticatedUser=" + username + " -> " + Arrays.toString(username.getBytes(StandardCharsets.UTF_8))
                     );
 
                     entry = LDAPAuthenticationBackend.exists(
-                        user.getName(),
+                        username,
                         connection,
                         settings,
                         userBaseSettings,
@@ -969,15 +961,7 @@ public class LDAPAuthorizationBackend implements AuthorizationBackend {
             // add all non-LDAP roles from user attributes to the final set of backend roles
             additionalRoles.addAll(nonLdapRoles);
 
-            if (isDebugEnabled) {
-                log.debug("Roles for {} -> {}", user.getName(), user.getRoles());
-            }
-
-            if (isTraceEnabled) {
-                log.trace("returned user: {}", user);
-            }
-
-            return user.withRoles(additionalRoles);
+            return AuthorizationResult.backendRoles(additionalRoles);
 
         } catch (final Exception e) {
             if (isDebugEnabled) {

@@ -40,7 +40,8 @@ import com.google.common.collect.ImmutableSet;
 import org.opensearch.OpenSearchSecurityException;
 import org.opensearch.security.auth.AuthenticationBackend;
 import org.opensearch.security.auth.AuthenticationContext;
-import org.opensearch.security.auth.AuthorizationBackend;
+import org.opensearch.security.auth.AuthorizationResult;
+import org.opensearch.security.auth.CacheableAuthorizationBackend;
 import org.opensearch.security.auth.ImpersonationBackend;
 import org.opensearch.security.auth.InvalidCredentialsException;
 import org.opensearch.security.hasher.PasswordHasher;
@@ -50,7 +51,7 @@ import org.opensearch.security.user.User;
 
 import org.greenrobot.eventbus.Subscribe;
 
-public class InternalAuthenticationBackend implements AuthenticationBackend, ImpersonationBackend, AuthorizationBackend {
+public class InternalAuthenticationBackend implements AuthenticationBackend, ImpersonationBackend, CacheableAuthorizationBackend {
 
     private final PasswordHasher passwordHasher;
     private final PasswordVerificationThrottle passwordVerificationThrottle;
@@ -166,20 +167,22 @@ public class InternalAuthenticationBackend implements AuthenticationBackend, Imp
     }
 
     @Override
-    public User addRoles(User user, AuthenticationContext context) throws OpenSearchSecurityException {
-        if (internalUsersModel == null) {
+    public AuthorizationResult authorize(String username, AuthenticationContext context) throws OpenSearchSecurityException {
+        final var users = internalUsersModel;
+        if (users == null) {
             throw new OpenSearchSecurityException(
                 "Internal authentication backend not configured. May be OpenSearch Security is not initialized."
             );
         }
 
-        if (internalUsersModel.exists(user.getName())) {
-            return user.withRoles(internalUsersModel.getBackendRoles(user.getName()))
-                .withSecurityRoles(internalUsersModel.getSecurityRoles(user.getName()))
-                .withAttributes(prefixedAttributeMap(internalUsersModel.getAttributes(user.getName())));
-        } else {
-            return user;
+        if (!users.exists(username)) {
+            return AuthorizationResult.EMPTY;
         }
+        return new AuthorizationResult(
+            users.getBackendRoles(username),
+            users.getSecurityRoles(username),
+            prefixedAttributeMap(users.getAttributes(username))
+        );
     }
 
     @Subscribe

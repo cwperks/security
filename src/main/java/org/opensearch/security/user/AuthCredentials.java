@@ -228,6 +228,11 @@ public final class AuthCredentials {
         return nativeCredentials;
     }
 
+    /** The credential cache compares username and password only. Request claims must be read afresh. */
+    public boolean isCacheable() {
+        return internalPasswordHash != null && backendRoles.isEmpty() && securityRoles.isEmpty() && attributes.isEmpty();
+    }
+
     @Override
     public int hashCode() {
         final int prime = 31;

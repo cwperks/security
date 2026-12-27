@@ -61,7 +61,6 @@ import org.opensearch.core.common.transport.TransportAddress;
 import org.opensearch.core.rest.RestStatus;
 import org.opensearch.security.auditlog.AuditLog;
 import org.opensearch.security.auth.blocking.ClientBlockRegistry;
-import org.opensearch.security.auth.internal.NoOpAuthenticationBackend;
 import org.opensearch.security.auth.internal.PasswordVerificationThrottle;
 import org.opensearch.security.configuration.AdminDNs;
 import org.opensearch.security.configuration.ClusterInfoHolder;
@@ -115,19 +114,30 @@ public class BackendRegistry {
     private final ClusterInfoHolder clusterInfoHolder;
     private final PasswordVerificationThrottle passwordVerificationThrottle;
     private int ttlInMin;
-    private Cache<AuthCredentials, User> userCache; // rest standard
+    private Cache<CredentialCacheKey, User> userCache; // rest standard
     private final AtomicLong throttledSinceLastLog = new AtomicLong();
     private final AtomicLong nextThrottleLogNanos = new AtomicLong(System.nanoTime());
     private Cache<String, User> restImpersonationCache; // used for rest impersonation
-    private Cache<User, Set<String>> restRoleCache; //
+    private Cache<RoleCacheKey, AuthorizationResult> restRoleCache;
+
+    private record CredentialCacheKey(AuthDomain domain, AuthCredentials credentials) {
+    }
+
+    // A domain may use several authorizers, including custom ones that need the current user.
+    private record RoleCacheKey(AuthDomain domain, String username, CacheableAuthorizationBackend authorizer) {
+    }
 
     private void createCaches() {
         userCache = CacheBuilder.newBuilder()
             .expireAfterWrite(ttlInMin, TimeUnit.MINUTES)
-            .removalListener(new RemovalListener<AuthCredentials, User>() {
+            .removalListener(new RemovalListener<CredentialCacheKey, User>() {
                 @Override
-                public void onRemoval(RemovalNotification<AuthCredentials, User> notification) {
-                    log.debug("Clear user cache for {} due to {}", notification.getKey().getUsername(), notification.getCause());
+                public void onRemoval(RemovalNotification<CredentialCacheKey, User> notification) {
+                    log.debug(
+                        "Clear user cache for {} due to {}",
+                        notification.getKey().credentials().getUsername(),
+                        notification.getCause()
+                    );
                 }
             })
             .build();
@@ -144,10 +154,10 @@ public class BackendRegistry {
 
         restRoleCache = CacheBuilder.newBuilder()
             .expireAfterWrite(ttlInMin, TimeUnit.MINUTES)
-            .removalListener(new RemovalListener<User, Set<String>>() {
+            .removalListener(new RemovalListener<RoleCacheKey, AuthorizationResult>() {
                 @Override
-                public void onRemoval(RemovalNotification<User, Set<String>> notification) {
-                    log.debug("Clear user cache for {} due to {}", notification.getKey(), notification.getCause());
+                public void onRemoval(RemovalNotification<RoleCacheKey, AuthorizationResult> notification) {
+                    log.debug("Clear role cache for {} due to {}", notification.getKey().username(), notification.getCause());
                 }
             })
             .build();
@@ -232,14 +242,14 @@ public class BackendRegistry {
         userCache.asMap()
             .keySet()
             .stream()
-            .filter(authCreds -> usernamesAsSet.contains(authCreds.getUsername()))
+            .filter(key -> usernamesAsSet.contains(key.credentials().getUsername()))
             .forEach(userCache::invalidate);
 
         // Invalidate entries in the restImpersonationCache directly since it uses the username as the key.
         restImpersonationCache.invalidateAll(usernamesAsSet);
 
         // Invalidate entries in the restRoleCache by iterating over the keys and matching the username.
-        restRoleCache.asMap().keySet().stream().filter(user -> usernamesAsSet.contains(user.getName())).forEach(restRoleCache::invalidate);
+        restRoleCache.asMap().keySet().stream().filter(key -> usernamesAsSet.contains(key.username())).forEach(restRoleCache::invalidate);
 
         // Forget their failed password checks too, so flushing a user also lifts the throttling of that user.
         passwordVerificationThrottle.invalidateUsers(usernamesAsSet);
@@ -519,7 +529,7 @@ public class BackendRegistry {
             Populates associated roles for the authenticated user.
              */
             try {
-                authenticatedUser = authcz(userCache, restRoleCache, ac, authDomain.getBackend(), restAuthorizers);
+                authenticatedUser = authcz(userCache, ac, authDomain, restAuthorizers);
             } catch (AuthBackendThrottledException e) {
                 if (isDebugEnabled) {
                     log.debug(
@@ -853,52 +863,25 @@ public class BackendRegistry {
         }
     }
 
-    private User authz(
-        AuthenticationContext context,
-        User authenticatedUser,
-        Cache<User, Set<String>> roleCache,
-        final Set<AuthorizationBackend> authorizers
-    ) {
-
-        if (authenticatedUser == null) {
-            return authenticatedUser;
+    private User authz(AuthenticationContext context, User user, AuthDomain cacheDomain, Set<AuthorizationBackend> authorizers) {
+        if (user == null || authorizers == null) {
+            return user;
         }
 
-        if (roleCache != null) {
-
-            final Set<String> cachedBackendRoles = roleCache.getIfPresent(authenticatedUser);
-
-            if (cachedBackendRoles != null) {
-                return authenticatedUser.withRoles(cachedBackendRoles);
-            }
-        }
-
-        if (authorizers == null || authorizers.isEmpty()) {
-            return authenticatedUser;
-        }
-
-        final boolean isTraceEnabled = log.isTraceEnabled();
-        for (final AuthorizationBackend ab : authorizers) {
+        for (AuthorizationBackend backend : authorizers) {
             try {
-                if (isTraceEnabled) {
-                    log.trace(
-                        "Backend roles for {} not cached, return from {} backend directly",
-                        authenticatedUser.getName(),
-                        ab.getType()
-                    );
+                if (cacheDomain != null && backend instanceof CacheableAuthorizationBackend cacheable) {
+                    var key = new RoleCacheKey(cacheDomain, user.getName(), cacheable);
+                    AuthorizationResult result = restRoleCache.get(key, () -> cacheable.authorize(key.username(), context));
+                    user = result.applyTo(user);
+                } else {
+                    user = backend.addRoles(user, context);
                 }
-
-                authenticatedUser = ab.addRoles(authenticatedUser, context);
             } catch (Exception e) {
-                log.error("Cannot retrieve roles for {} from {} due to {}", authenticatedUser, ab.getType(), e.toString(), e);
+                log.error("Cannot retrieve roles for {} from {} due to {}", user, backend.getType(), e.toString(), e);
             }
         }
-
-        if (roleCache != null) {
-            roleCache.put(authenticatedUser, new HashSet<String>(authenticatedUser.getRoles()));
-        }
-
-        return authenticatedUser;
+        return user;
     }
 
     /**
@@ -911,10 +894,9 @@ public class BackendRegistry {
      *         authenticates the request
      */
     private User authcz(
-        final Cache<AuthCredentials, User> cache,
-        Cache<User, Set<String>> roleCache,
+        final Cache<CredentialCacheKey, User> cache,
         final AuthCredentials ac,
-        final AuthenticationBackend authBackend,
+        final AuthDomain domain,
         final Set<AuthorizationBackend> authorizers
     ) {
         if (ac == null) {
@@ -925,18 +907,19 @@ public class BackendRegistry {
 
         try {
 
-            // noop backend configured and no authorizers
-            // that mean authc and authz was completely done via HTTP (like JWT or PKI)
-            if (authBackend.getClass() == NoOpAuthenticationBackend.class && authorizers.isEmpty()) {
-                // no cache
-                return authBackend.authenticate(context);
+            AuthenticationBackend authBackend = domain.getBackend();
+            if (!ac.isCacheable()) {
+                User user = authBackend.authenticate(context);
+                // An LDAP entry or a remapped login can change the lookup even for the same username.
+                boolean byUsername = user != null && !context.hasContextData() && user.getName().equals(ac.getUsername());
+                return authz(context, user, byUsername ? domain : null, authorizers);
             }
 
             // A backend that limits its own work (the internal backend limits concurrent password checks) does so
             // inside the Callable, so only the thread that runs the check takes a permit: Guava's cache-loading
             // deduplication makes concurrent callers with the same key wait for that one load.
             try {
-                return cache.get(ac, new Callable<User>() {
+                return cache.get(new CredentialCacheKey(domain, ac), new Callable<User>() {
                     @Override
                     public User call() throws Exception {
                         if (log.isTraceEnabled()) {
@@ -947,7 +930,7 @@ public class BackendRegistry {
                             );
                         }
                         final User authenticatedUser = authBackend.authenticate(context);
-                        return authz(context, authenticatedUser, roleCache, authorizers);
+                        return authz(context, authenticatedUser, null, authorizers);
                     }
                 });
             } catch (UncheckedExecutionException e) {

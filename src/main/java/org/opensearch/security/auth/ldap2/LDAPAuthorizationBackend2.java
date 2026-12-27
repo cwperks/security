@@ -33,13 +33,13 @@ import org.opensearch.common.settings.Settings;
 import org.opensearch.core.common.Strings;
 import org.opensearch.secure_sm.AccessController;
 import org.opensearch.security.auth.AuthenticationContext;
-import org.opensearch.security.auth.AuthorizationBackend;
+import org.opensearch.security.auth.AuthorizationResult;
+import org.opensearch.security.auth.CacheableAuthorizationBackend;
 import org.opensearch.security.auth.Destroyable;
 import org.opensearch.security.auth.ldap.util.ConfigConstants;
 import org.opensearch.security.auth.ldap.util.LdapHelper;
 import org.opensearch.security.auth.ldap.util.Utils;
 import org.opensearch.security.support.WildcardMatcher;
-import org.opensearch.security.user.User;
 import org.opensearch.security.util.SettingsBasedSSLConfigurator.SSLConfigException;
 
 import org.ldaptive.Connection;
@@ -53,7 +53,7 @@ import org.ldaptive.SearchFilter;
 import org.ldaptive.SearchScope;
 import org.ldaptive.pool.ConnectionPool;
 
-public class LDAPAuthorizationBackend2 implements AuthorizationBackend, Destroyable {
+public class LDAPAuthorizationBackend2 implements CacheableAuthorizationBackend, Destroyable {
 
     static final int ZERO_PLACEHOLDER = 0;
     static final int ONE_PLACEHOLDER = 1;
@@ -120,15 +120,11 @@ public class LDAPAuthorizationBackend2 implements AuthorizationBackend, Destroya
     }
 
     @Override
-    public User addRoles(final User user, AuthenticationContext context) throws OpenSearchSecurityException {
-        return AccessController.doPrivilegedChecked(() -> addRoles0(user, context));
+    public AuthorizationResult authorize(final String username, AuthenticationContext context) throws OpenSearchSecurityException {
+        return AccessController.doPrivilegedChecked(() -> authorize0(username, context));
     }
 
-    private User addRoles0(final User user, AuthenticationContext context) throws OpenSearchSecurityException {
-
-        if (user == null) {
-            return user;
-        }
+    private AuthorizationResult authorize0(final String username, AuthenticationContext context) throws OpenSearchSecurityException {
 
         String authenticatedUser;
         String originalUserName;
@@ -140,8 +136,8 @@ public class LDAPAuthorizationBackend2 implements AuthorizationBackend, Destroya
             authenticatedUser = entry.getDn();
             originalUserName = context.getCredentials().getUsername();
         } else {
-            authenticatedUser = user.getName();
-            originalUserName = user.getName();
+            authenticatedUser = username;
+            originalUserName = username;
         }
 
         final boolean rolesearchEnabled = settings.getAsBoolean(ConfigConstants.LDAP_AUTHZ_ROLESEARCH_ENABLED, true);
@@ -153,7 +149,6 @@ public class LDAPAuthorizationBackend2 implements AuthorizationBackend, Destroya
 
         final boolean isTraceEnabled = log.isTraceEnabled();
         if (isTraceEnabled) {
-            log.trace("user class: {}", user.getClass());
             log.trace("authenticatedUser: {}", authenticatedUser);
             log.trace("originalUserName: {}", originalUserName);
             log.trace("entry: {}", String.valueOf(entry));
@@ -162,7 +157,7 @@ public class LDAPAuthorizationBackend2 implements AuthorizationBackend, Destroya
 
         if (skipUsersMatcher.test(authenticatedUser)) {
             log.debug("Skipped search roles of user {}/{}", authenticatedUser, originalUserName);
-            return user;
+            return AuthorizationResult.EMPTY;
         }
 
         Set<String> additionalRoles = new HashSet<>();
@@ -186,7 +181,7 @@ public class LDAPAuthorizationBackend2 implements AuthorizationBackend, Destroya
                     }
 
                 } else {
-                    entry = this.userSearcher.exists(connection, user.getName(), this.returnAttributes, this.shouldFollowReferrals);
+                    entry = this.userSearcher.exists(connection, username, this.returnAttributes, this.shouldFollowReferrals);
 
                     if (isTraceEnabled) {
                         log.trace("{} is not a valid DN and was resolved to {}", authenticatedUser, entry);
@@ -382,15 +377,7 @@ public class LDAPAuthorizationBackend2 implements AuthorizationBackend, Destroya
             // add all non-LDAP roles from user attributes to the final set of backend roles
             additionalRoles.addAll(nonLdapRoles);
 
-            if (isDebugEnabled) {
-                log.debug("Roles for {} -> {}", user.getName(), user.getRoles());
-            }
-
-            if (isTraceEnabled) {
-                log.trace("returned user: {}", user);
-            }
-
-            return user.withRoles(additionalRoles);
+            return AuthorizationResult.backendRoles(additionalRoles);
         } catch (final Exception e) {
             if (isDebugEnabled) {
                 log.debug("Unable to fill user roles due to ", e);

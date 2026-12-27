@@ -32,7 +32,7 @@ import org.opensearch.security.user.User;
 /**
  * OpenSearch Security custom authorization backends need to implement this interface.
  * <p/>
- * Authorization backends populate a prior authenticated {@link User} with backend roles who's the user is a member of.
+ * Authorization backends add roles and attributes to an authenticated {@link User}.
  * <p/>
  * Implementation classes must provide a public constructor
  * <p/>
@@ -54,7 +54,9 @@ public interface AuthorizationBackend {
     String getType();
 
     /**
-     * This method is called during the auth phase to add additional backend roles to a  {@link User}. This method will not be called for cached users.
+     * Called whenever a freshly authenticated user needs authorization. Implement
+     * {@link CacheableAuthorizationBackend} if the backend can resolve its contribution
+     * independently of the roles and attributes on the incoming user.
      * <p>
      * Implementations must use the withRoles() method and return the newly created User object.
      *
