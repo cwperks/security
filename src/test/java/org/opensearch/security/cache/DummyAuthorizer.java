@@ -12,14 +12,15 @@
 package org.opensearch.security.cache;
 
 import java.nio.file.Path;
+import java.util.Set;
 
 import org.opensearch.OpenSearchSecurityException;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.security.auth.AuthenticationContext;
-import org.opensearch.security.auth.AuthorizationBackend;
-import org.opensearch.security.user.User;
+import org.opensearch.security.auth.AuthorizationResult;
+import org.opensearch.security.auth.CacheableAuthorizationBackend;
 
-public class DummyAuthorizer implements AuthorizationBackend {
+public class DummyAuthorizer implements CacheableAuthorizationBackend {
 
     private static volatile long count;
 
@@ -31,9 +32,9 @@ public class DummyAuthorizer implements AuthorizationBackend {
     }
 
     @Override
-    public User addRoles(User user, AuthenticationContext context) throws OpenSearchSecurityException {
+    public AuthorizationResult authorize(String username, AuthenticationContext context) throws OpenSearchSecurityException {
         count++;
-        return user.withRoles("role_" + user.getName() + "_" + System.currentTimeMillis() + "_" + count);
+        return AuthorizationResult.backendRoles(Set.of("role_" + username + "_" + System.currentTimeMillis() + "_" + count));
     }
 
     public static long getCount() {

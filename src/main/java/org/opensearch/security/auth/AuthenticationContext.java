@@ -42,6 +42,10 @@ public class AuthenticationContext {
         return Optional.ofNullable(result);
     }
 
+    boolean hasContextData() {
+        return !contextData.isEmpty();
+    }
+
     public AuthCredentials getCredentials() {
         return credentials;
     }

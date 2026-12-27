@@ -35,6 +35,7 @@ import org.opensearch.core.common.transport.TransportAddress;
 import org.opensearch.core.rest.RestStatus;
 import org.opensearch.rest.RestRequest;
 import org.opensearch.security.auditlog.AuditLog;
+import org.opensearch.security.auth.internal.NoOpAuthenticationBackend;
 import org.opensearch.security.auth.internal.PasswordVerificationThrottle;
 import org.opensearch.security.auth.limiting.AddressBasedRateLimiter;
 import org.opensearch.security.configuration.AdminDNs;
@@ -66,6 +67,7 @@ import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -416,15 +418,131 @@ public class BackendRegistryTest {
         verify(auditLog).logFailedLogin(eq("<NONE>"), eq(false), isNull(), same(request), eq(REJECTED_SUBJECT), eq(REJECTED_REASON));
     }
 
+    @Test
+    public void testCacheReusesOnlyAuthorizerContributions() throws Exception {
+        var authorizer = mock(CacheableAuthorizationBackend.class);
+        when(authorizer.authorize(eq("alice"), any())).thenReturn(
+            new AuthorizationResult(Set.of("shared"), Set.of("directory-role"), Map.of("directory", "sales"))
+        );
+        var token = mock(HTTPAuthenticator.class);
+        when(token.getType()).thenReturn("jwt");
+        var first = new AuthCredentials("alice", List.of("old-role"), "shared", "old-group").markComplete();
+        first.addAttribute("claim", "old");
+        var second = new AuthCredentials("alice", List.of("new-role"), "new-group").markComplete();
+        second.addAttribute("claim", "new");
+        when(token.extractCredentials(any(), any())).thenReturn(first, second);
+        configureAuthDomains(
+            false,
+            Set.of(authorizer),
+            new AuthDomain(new NoOpAuthenticationBackend(Settings.EMPTY, null), token, false, 1)
+        );
+
+        assertEquals(Set.of("old-group", "shared"), authenticateToken().getRoles());
+        User user = authenticateToken();
+        // The directory supplied "shared" too, even though it was already in the first token.
+        assertEquals(Set.of("new-group", "shared"), user.getRoles());
+        assertEquals(Set.of("new-role", "directory-role"), user.getSecurityRoles());
+        assertEquals(Map.of("claim", "new", "directory", "sales"), user.getCustomAttributesMap());
+        verify(authorizer).authorize(eq("alice"), any());
+
+        backendRegistry.invalidateUserCache(new String[] { "alice" });
+        authenticateToken();
+        verify(authorizer, times(2)).authorize(eq("alice"), any());
+    }
+
+    @Test
+    public void testRoleCacheIsScopedToAuthenticationDomain() throws Exception {
+        var first = mock(HTTPAuthenticator.class);
+        var second = mock(HTTPAuthenticator.class);
+        when(first.getType()).thenReturn("jwt");
+        when(second.getType()).thenReturn("proxy");
+        when(first.extractCredentials(any(), any())).thenReturn(new AuthCredentials("alice").markComplete(), (AuthCredentials) null);
+        when(second.extractCredentials(any(), any())).thenReturn(new AuthCredentials("alice").markComplete());
+        var authorizer = mock(CacheableAuthorizationBackend.class);
+        when(authorizer.authorize(eq("alice"), any())).thenReturn(
+            AuthorizationResult.backendRoles(Set.of("first")),
+            AuthorizationResult.backendRoles(Set.of("second"))
+        );
+        var backend = new NoOpAuthenticationBackend(Settings.EMPTY, null);
+        configureAuthDomains(
+            false,
+            Set.of(authorizer),
+            new AuthDomain(backend, first, false, 1),
+            new AuthDomain(backend, second, false, 2)
+        );
+        assertEquals(Set.of("first"), authenticateToken().getRoles());
+        assertEquals(Set.of("second"), authenticateToken().getRoles());
+    }
+
+    @Test
+    public void testAuthenticationContextBypassesUsernameCache() throws Exception {
+        var token = mock(HTTPAuthenticator.class);
+        when(token.getType()).thenReturn("jwt");
+        when(token.extractCredentials(any(), any())).thenReturn(new AuthCredentials("alice").markComplete());
+        var backend = mock(AuthenticationBackend.class);
+        when(backend.authenticate(any())).thenAnswer(invocation -> {
+            AuthenticationContext context = invocation.getArgument(0);
+            context.addContextData(String.class, "directory entry");
+            return new User("alice");
+        });
+        var directory = mock(CacheableAuthorizationBackend.class);
+        when(directory.addRoles(any(), any())).thenCallRealMethod();
+        when(directory.authorize(eq("alice"), any())).thenReturn(
+            AuthorizationResult.backendRoles(Set.of("first")),
+            AuthorizationResult.backendRoles(Set.of("second"))
+        );
+        configureAuthDomains(false, Set.of(directory), new AuthDomain(backend, token, false, 1));
+        assertEquals(Set.of("first"), authenticateToken().getRoles());
+        assertEquals(Set.of("second"), authenticateToken().getRoles());
+    }
+
+    @Test
+    public void testCustomAuthorizerReceivesCurrentUserOnCacheHit() throws Exception {
+        var legacy = mock(AuthorizationBackend.class);
+        when(legacy.addRoles(any(), any())).thenAnswer(invocation -> {
+            User user = invocation.getArgument(0);
+            return user.withRoles(user.getRoles().contains("team") ? "member" : "guest");
+        });
+        var directory = mock(CacheableAuthorizationBackend.class);
+        when(directory.authorize(eq("alice"), any())).thenReturn(AuthorizationResult.backendRoles(Set.of("shared")));
+        var token = mock(HTTPAuthenticator.class);
+        when(token.getType()).thenReturn("jwt");
+        when(token.extractCredentials(any(), any())).thenReturn(
+            new AuthCredentials("alice", List.of(), "team").markComplete(),
+            new AuthCredentials("alice").markComplete()
+        );
+        configureAuthDomains(
+            false,
+            Set.of(legacy, directory),
+            new AuthDomain(new NoOpAuthenticationBackend(Settings.EMPTY, null), token, false, 1)
+        );
+        assertEquals(Set.of("team", "member", "shared"), authenticateToken().getRoles());
+        assertEquals(Set.of("guest", "shared"), authenticateToken().getRoles());
+        verify(directory).authorize(eq("alice"), any());
+        verify(legacy, times(2)).addRoles(any(), any());
+    }
+
+    private User authenticateToken() throws Exception {
+        ThreadContext context = threadPool.getThreadContext();
+        try (ThreadContext.StoredContext ignored = context.stashContext()) {
+            assertTrue(backendRegistry.authenticate(requestWithBearerToken()));
+            return context.getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER);
+        }
+    }
+
     private void configureAuthDomains(AuthDomain... authDomains) {
         configureAuthDomains(false, authDomains);
     }
 
     private void configureAuthDomains(boolean anonymousAuthEnabled, AuthDomain... authDomains) {
+        configureAuthDomains(anonymousAuthEnabled, Collections.emptySet(), authDomains);
+    }
+
+    private void configureAuthDomains(boolean anonymousAuthEnabled, Set<AuthorizationBackend> authorizers, AuthDomain... authDomains) {
         DynamicConfigModel dcm = mock(DynamicConfigModel.class);
         when(dcm.isAnonymousAuthenticationEnabled()).thenReturn(anonymousAuthEnabled);
         when(dcm.getRestAuthDomains()).thenReturn(new TreeSet<>(List.of(authDomains)));
-        when(dcm.getRestAuthorizers()).thenReturn(Collections.emptySet());
+        when(dcm.getRestAuthorizers()).thenReturn(authorizers);
         when(dcm.getIpAuthFailureListeners()).thenReturn(List.of(ipRateLimiter));
         when(dcm.getAuthBackendFailureListeners()).thenReturn(ImmutableMultimap.of());
         when(dcm.getIpClientBlockRegistries()).thenReturn(List.of(ipRateLimiter));
