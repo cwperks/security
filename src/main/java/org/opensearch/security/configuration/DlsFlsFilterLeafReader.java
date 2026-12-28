@@ -227,7 +227,8 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
                 }
 
                 liveBits = bits;
-                numDocs = in.numDocs();
+                // Lucene can count match-all queries directly from numDocs() without visiting liveDocs.
+                numDocs = bits.cardinality();
                 readerCacheHelper = null;
                 hasDeletions = true;
 
