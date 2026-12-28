@@ -107,6 +107,13 @@ public class SecuritySettings {
         Setting.Property.Filtered
     );
 
+    public static final Setting<Boolean> DLS_DOC_VALUES = Setting.boolSetting(
+        ConfigConstants.SECURITY_SETTINGS_PREFIX + "dls.lucene_level.visible_doc_values.enabled",
+        false,
+        Setting.Property.NodeScope,
+        Setting.Property.Filtered
+    );
+
     public static final Setting<Boolean> DLS_WRITE_BLOCKED = Setting.boolSetting(
         ConfigConstants.SECURITY_DLS_WRITE_BLOCKED,
         false,
