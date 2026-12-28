@@ -1738,6 +1738,7 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
                 settings,
                 localClient,
                 clusterService,
+                GuiceHolder::getIndicesService,
                 xContentRegistry,
                 threadPool,
                 dlsFlsBaseContext,

@@ -13,6 +13,7 @@ package org.opensearch.security.configuration;
 
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicReference;
 
 import com.google.common.collect.ImmutableMap;
 import org.apache.logging.log4j.Level;
@@ -43,7 +44,9 @@ import org.opensearch.index.query.QueryBuilder;
 import org.opensearch.index.query.QueryBuilderVisitor;
 import org.opensearch.index.query.QueryBuilders;
 import org.opensearch.index.query.QueryShardContext;
+import org.opensearch.index.query.TermsQueryBuilder;
 import org.opensearch.index.shard.IndexShard;
+import org.opensearch.indices.IndicesService;
 import org.opensearch.indices.TermsLookup;
 import org.opensearch.search.builder.SearchSourceBuilder;
 import org.opensearch.search.internal.SearchContext;
@@ -178,6 +181,7 @@ public class DlsFlsValveImplTest {
             Settings.EMPTY,
             mock(Client.class),
             clusterService,
+            () -> null,
             NamedXContentRegistry.EMPTY,
             threadPool,
             baseContext,
@@ -316,8 +320,8 @@ public class DlsFlsValveImplTest {
     private static void assertHybridFilterLevelRouting(String mode, String inheritedMode, boolean queryLookup, boolean mixedIndices)
         throws Exception {
         TermsLookup lookup = queryLookup
-            ? new TermsLookup("lookup", null, "tenants", QueryBuilders.termQuery("user", "test-user"))
-            : new TermsLookup("lookup", "test-user", "tenants");
+            ? TermsLookup.byQuery("lookup", "tenants", QueryBuilders.termQuery("user", "test-user"))
+            : TermsLookup.byId("lookup", "alice", "tenants");
         QueryBuilder hybrid = mock(QueryBuilder.class);
         QueryBuilder[] branches = { QueryBuilders.matchAllQuery(), QueryBuilders.termQuery("tag", "search") };
         stubHybridQuery(hybrid, branches);
@@ -562,6 +566,18 @@ public class DlsFlsValveImplTest {
         OpensearchDynamicSetting<Boolean> resourceSharingEnabledSetting = mock(OpensearchDynamicSetting.class);
         when(resourceSharingEnabledSetting.getDynamicSettingValue()).thenReturn(false);
         Client nodeClient = mock(Client.class);
+        IndicesService indicesService = mock(IndicesService.class);
+        AtomicReference<Runnable> completeLookup = new AtomicReference<>();
+        if (dlsQuery instanceof TermsQueryBuilder termsQuery && termsQuery.termsLookup() != null) {
+            threadContext.putHeader("caller", "original");
+            DlsPolicyResolverTest.stubPolicyLookup(
+                indicesService,
+                nodeClient,
+                threadContext,
+                termsQuery.termsLookup().query() != null,
+                completeLookup
+            );
+        }
         @SuppressWarnings("unchecked")
         ActionListener<Object> listener = mock(ActionListener.class);
         doAnswer(invocation -> {
@@ -578,6 +594,7 @@ public class DlsFlsValveImplTest {
             nodeSettings,
             nodeClient,
             clusterService,
+            () -> indicesService,
             NamedXContentRegistry.EMPTY,
             threadPool,
             baseContext,
@@ -587,6 +604,9 @@ public class DlsFlsValveImplTest {
         );
 
         boolean result = valve.invoke(context, listener);
+        if (completeLookup.get() != null) {
+            completeLookup.get().run();
+        }
 
         assertThat(threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_FILTER_LEVEL_DLS_DONE), is((String) null));
         assertThat(threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_DLS_QUERY_FILTER_APPLIED), is((String) null));
@@ -650,6 +670,7 @@ public class DlsFlsValveImplTest {
             Settings.EMPTY,
             mock(Client.class),
             clusterService,
+            () -> null,
             NamedXContentRegistry.EMPTY,
             threadPool,
             baseContext,
