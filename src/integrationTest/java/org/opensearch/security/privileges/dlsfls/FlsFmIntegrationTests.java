@@ -318,7 +318,7 @@ public class FlsFmIntegrationTests {
 
     /**
      * This test has two main objectives. It ensures:
-     * - that the document is only found when the DLS rule allows it. This gives coverage for DlsFlsFilterLeafReader.DlsGetEvaluator
+     * - that the document is only found when the DLS rule allows it. This gives coverage for DlsFlsFilterLeafReader.DlsLiveDocs
      * - that the document sources in a search response are properly filtered according to FLS/FM rules. This gives coverage for FlsStoredFieldVisitor.binaryField() and FlsDocumentFilter
      */
     @Test

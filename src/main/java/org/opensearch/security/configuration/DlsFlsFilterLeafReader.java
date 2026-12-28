@@ -97,7 +97,7 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
     private final FieldMasking.FieldMaskingRule fmRule;
     private final Set<String> metaFields;
 
-    private DlsGetEvaluator dge = null;
+    private final DlsLiveDocs dlsLiveDocs;
 
     DlsFlsFilterLeafReader(
         final LeafReader delegate,
@@ -125,7 +125,7 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
 
         try {
             this.visibleFieldInfos = buildVisibleFieldInfos(delegate.getFieldInfos());
-            dge = new DlsGetEvaluator(dlsQuery, in, dlsQuery != null && applyDlsHere());
+            dlsLiveDocs = new DlsLiveDocs(dlsQuery, in, dlsQuery != null && applyDlsHere());
         } catch (IOException e) {
             throw ExceptionsHelper.convertToOpenSearchException(e);
         }
@@ -193,13 +193,18 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
         );
     }
 
-    private class DlsGetEvaluator {
+    /**
+     * A GET by ID has no search query to filter. For GETs and other operations that apply DLS
+     * in the reader, evaluate the policy once per wrapped leaf and expose only live matches
+     * through getLiveDocs(). Otherwise, preserve the underlying reader's view.
+     */
+    private class DlsLiveDocs {
         private final Bits liveBits;
         private final int numDocs;
         private final CacheHelper readerCacheHelper;
         private final boolean hasDeletions;
 
-        public DlsGetEvaluator(final Query dlsQuery, final LeafReader in, boolean applyDlsHere) throws IOException {
+        public DlsLiveDocs(final Query dlsQuery, final LeafReader in, boolean applyDlsHere) throws IOException {
             if (dlsQuery != null && applyDlsHere) {
                 // borrowed from Apache Lucene (Copyright Apache Software Foundation (ASF))
                 // https://github.com/apache/lucene-solr/blob/branch_6_3/lucene/misc/src/java/org/apache/lucene/index/PKIndexSplitter.java
@@ -869,12 +874,12 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
 
     @Override
     public Bits getLiveDocs() {
-        return dge.getLiveDocs();
+        return dlsLiveDocs.getLiveDocs();
     }
 
     @Override
     public int numDocs() {
-        return dge.numDocs();
+        return dlsLiveDocs.numDocs();
     }
 
     @Override
@@ -884,12 +889,12 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
 
     @Override
     public CacheHelper getReaderCacheHelper() {
-        return dge.getReaderCacheHelper();
+        return dlsLiveDocs.getReaderCacheHelper();
     }
 
     @Override
     public boolean hasDeletions() {
-        return dge.hasDeletions();
+        return dlsLiveDocs.hasDeletions();
     }
 
     private static class MaskedTermsEnum extends TermsEnum {
