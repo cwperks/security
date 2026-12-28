@@ -193,14 +193,22 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
         );
     }
 
+    // Ordinary searches apply DLS in the query. Only bucket discovery needs the policy
+    // without the user query. Reuse the live bits if this reader already applied DLS.
+    private Bits bucketDocs(Query policy) throws IOException {
+        return dge.dlsApplied ? dge.getLiveDocs() : new DlsGetEvaluator(policy, in, true).getLiveDocs();
+    }
+
     private class DlsGetEvaluator {
+        private final boolean dlsApplied;
         private final Bits liveBits;
         private final int numDocs;
         private final CacheHelper readerCacheHelper;
         private final boolean hasDeletions;
 
         public DlsGetEvaluator(final Query dlsQuery, final LeafReader in, boolean applyDlsHere) throws IOException {
-            if (dlsQuery != null && applyDlsHere) {
+            dlsApplied = dlsQuery != null && applyDlsHere;
+            if (dlsApplied) {
                 // borrowed from Apache Lucene (Copyright Apache Software Foundation (ASF))
                 // https://github.com/apache/lucene-solr/blob/branch_6_3/lucene/misc/src/java/org/apache/lucene/index/PKIndexSplitter.java
                 final IndexSearcher searcher = new IndexSearcher(DlsFlsFilterLeafReader.this);
@@ -357,6 +365,11 @@ class DlsFlsFilterLeafReader extends SequentialStoredFieldsLeafReader {
             this.fmRule = fmRule;
             this.shardId = shardId;
             this.metaFields = metaFields;
+        }
+
+        Bits bucketDocs(int ord) throws IOException {
+            var leaf = (DlsFlsFilterLeafReader) leaves().get(ord).reader();
+            return leaf.bucketDocs(java.util.Objects.requireNonNull(dlsQuery));
         }
 
         @Override

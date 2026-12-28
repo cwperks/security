@@ -107,6 +107,13 @@ public class SecuritySettings {
         Setting.Property.Filtered
     );
 
+    public static final Setting<Boolean> DLS_LIVE_BUCKETS = Setting.boolSetting(
+        ConfigConstants.SECURITY_SETTINGS_PREFIX + "dls.lucene_level.live_buckets.enabled",
+        false,
+        Setting.Property.NodeScope,
+        Setting.Property.Filtered
+    );
+
     public static final Setting<Boolean> DLS_WRITE_BLOCKED = Setting.boolSetting(
         ConfigConstants.SECURITY_DLS_WRITE_BLOCKED,
         false,
