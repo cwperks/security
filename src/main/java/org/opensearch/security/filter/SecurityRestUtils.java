@@ -29,7 +29,7 @@ public class SecurityRestUtils {
         }
     }
 
-    public static boolean shouldSkipAuthentication(SecurityRequestChannel request) {
+    public static boolean shouldSkipAuthentication(SecurityRequest request) {
         Matcher matcher = PATTERN_PATH_PREFIX.matcher(request.path());
         final String suffix = matcher.matches() ? matcher.group(2) : null;
 

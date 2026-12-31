@@ -10,6 +10,7 @@
 
 package org.opensearch.security.ssl.http.netty;
 
+import java.util.Optional;
 import java.util.Set;
 
 import org.junit.After;
@@ -21,7 +22,6 @@ import org.opensearch.common.settings.Settings;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.http.netty4.Netty4HttpChannel;
 import org.opensearch.http.netty4.Netty4HttpServerTransport;
-import org.opensearch.security.filter.SecurityRequestChannel;
 import org.opensearch.security.filter.SecurityResponse;
 import org.opensearch.security.filter.SecurityRestFilter;
 import org.opensearch.security.ssl.OpenSearchSecuritySSLPlugin;
@@ -37,8 +37,6 @@ import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -86,7 +84,7 @@ public class Netty4HttpRequestHeaderVerifierTests {
         channel.writeInbound(request("/.git/HEAD"));
         assertThat(channel.attr(Netty4HttpRequestHeaderVerifier.EARLY_RESPONSE).get(), is(notNullValue()));
 
-        doNothing().when(restFilter).checkAndAuthenticateRequest(any());
+        when(restFilter.checkAndAuthenticateRequest(any())).thenReturn(Optional.empty());
         channel.writeInbound(request("/_search"));
 
         assertThat(channel.attr(Netty4HttpRequestHeaderVerifier.EARLY_RESPONSE).get(), is(nullValue()));
@@ -108,10 +106,7 @@ public class Netty4HttpRequestHeaderVerifierTests {
     }
 
     private void rejectNextRequest() throws Exception {
-        doAnswer(invocation -> {
-            invocation.<SecurityRequestChannel>getArgument(0).queueForSending(REJECTION);
-            return null;
-        }).when(restFilter).checkAndAuthenticateRequest(any());
+        when(restFilter.checkAndAuthenticateRequest(any())).thenReturn(Optional.of(REJECTION));
     }
 
     private static DefaultHttpRequest request(String uri) {

@@ -13,6 +13,7 @@ package org.opensearch.security.filter;
 
 import java.nio.file.Path;
 import java.util.HashSet;
+import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 
 import org.apache.lucene.tests.util.LuceneTestCase;
@@ -35,6 +36,8 @@ import org.opensearch.security.configuration.AdminDNs;
 import org.opensearch.security.configuration.CompatConfig;
 import org.opensearch.security.privileges.RestLayerPrivilegesEvaluator;
 import org.opensearch.security.ssl.transport.PrincipalExtractor;
+import org.opensearch.security.support.ConfigConstants;
+import org.opensearch.security.user.User;
 import org.opensearch.threadpool.ThreadPool;
 import org.opensearch.transport.client.node.NodeClient;
 
@@ -121,7 +124,7 @@ public class SecurityRestFilterUnitTests extends LuceneTestCase {
     public void testWhoAmISkipsAuthenticationWithoutSuperAdminCertificate() throws Exception {
         BackendRegistry registry = mock(BackendRegistry.class);
         when(registry.hasSuperAdminCertificate()).thenReturn(false);
-        SecurityRequestChannel request = request(Method.GET, "/_plugins/_security/whoami");
+        SecurityRequest request = request(Method.GET, "/_plugins/_security/whoami");
 
         filterWith(registry).checkAndAuthenticateRequest(request);
 
@@ -132,7 +135,7 @@ public class SecurityRestFilterUnitTests extends LuceneTestCase {
     public void testWhoAmIAuthenticatesWithSuperAdminCertificate() throws Exception {
         BackendRegistry registry = mock(BackendRegistry.class);
         when(registry.hasSuperAdminCertificate()).thenReturn(true);
-        SecurityRequestChannel request = request(Method.GET, "/_plugins/_security/whoami");
+        SecurityRequest request = request(Method.GET, "/_plugins/_security/whoami");
 
         filterWith(registry).checkAndAuthenticateRequest(request);
 
@@ -143,7 +146,7 @@ public class SecurityRestFilterUnitTests extends LuceneTestCase {
     public void testHealthAuthenticatesWithSuperAdminCertificate() throws Exception {
         BackendRegistry registry = mock(BackendRegistry.class);
         when(registry.hasSuperAdminCertificate()).thenReturn(true);
-        SecurityRequestChannel request = request(Method.GET, "/_plugins/_security/health");
+        SecurityRequest request = request(Method.GET, "/_plugins/_security/health");
 
         filterWith(registry).checkAndAuthenticateRequest(request);
 
@@ -154,7 +157,7 @@ public class SecurityRestFilterUnitTests extends LuceneTestCase {
     public void testOtherEndpointsAlwaysAuthenticate() throws Exception {
         BackendRegistry registry = mock(BackendRegistry.class);
         when(registry.hasSuperAdminCertificate()).thenReturn(false);
-        SecurityRequestChannel request = request(Method.GET, "/_cat/nodes");
+        SecurityRequest request = request(Method.GET, "/_cat/nodes");
 
         filterWith(registry).checkAndAuthenticateRequest(request);
 
@@ -162,6 +165,10 @@ public class SecurityRestFilterUnitTests extends LuceneTestCase {
     }
 
     private SecurityRestFilter filterWith(BackendRegistry registry) {
+        when(registry.authenticate(any())).thenAnswer(invocation -> {
+            threadPool.getThreadContext().putTransient(ConfigConstants.OPENDISTRO_SECURITY_USER, new User("test"));
+            return Optional.empty();
+        });
         CompatConfig compatConfig = mock(CompatConfig.class);
         when(compatConfig.restAuthEnabled()).thenReturn(true);
         return new SecurityRestFilter(
@@ -176,8 +183,8 @@ public class SecurityRestFilterUnitTests extends LuceneTestCase {
         );
     }
 
-    private SecurityRequestChannel request(Method method, String path) {
-        SecurityRequestChannel request = mock(SecurityRequestChannel.class);
+    private SecurityRequest request(Method method, String path) {
+        SecurityRequest request = mock(SecurityRequest.class);
         when(request.method()).thenReturn(method);
         when(request.path()).thenReturn(path);
         return request;

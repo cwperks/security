@@ -25,7 +25,7 @@ import org.apache.logging.log4j.Logger;
 import org.opensearch.common.settings.Settings;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.security.DefaultObjectMapper;
-import org.opensearch.security.filter.SecurityRequestChannel;
+import org.opensearch.security.filter.SecurityRequest;
 
 import tools.jackson.core.type.TypeReference;
 
@@ -61,15 +61,15 @@ public class DlsRequestHeadersUtil {
      * forwarded.
      */
     public static void extractAndStoreDlsRequestHeaders(
-        final SecurityRequestChannel securityRequestChannel,
+        final SecurityRequest securityRequest,
         final ThreadContext threadContext,
         final Settings settings
     ) {
         final var allowedDlsRequestHeaders = getDlsRequestHeaderSettings(settings);
 
-        final Map<String, List<String>> rawDlsRequestHeaders = securityRequestChannel.getHeaders() == null
+        final Map<String, List<String>> rawDlsRequestHeaders = securityRequest.getHeaders() == null
             ? Map.of()
-            : securityRequestChannel.getHeaders()
+            : securityRequest.getHeaders()
                 .entrySet()
                 .stream()
                 .filter(e -> allowedDlsRequestHeaders.keySet().stream().anyMatch(a -> a.equalsIgnoreCase(e.getKey())))

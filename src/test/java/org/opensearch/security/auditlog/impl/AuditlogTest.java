@@ -25,7 +25,7 @@ import org.opensearch.security.auditlog.AuditTestUtils;
 import org.opensearch.security.auditlog.config.AuditConfig;
 import org.opensearch.security.auditlog.helper.RetrySink;
 import org.opensearch.security.auditlog.integration.TestAuditlogImpl;
-import org.opensearch.security.filter.SecurityRequestChannel;
+import org.opensearch.security.filter.SecurityRequest;
 import org.opensearch.security.support.ConfigConstants;
 import org.opensearch.security.test.AbstractSecurityUnitTest;
 import org.opensearch.transport.TransportRequest;
@@ -135,7 +135,7 @@ public class AuditlogTest {
         final Settings settings = Settings.builder().put(ConfigConstants.OPENDISTRO_SECURITY_AUDIT_ENABLE_REST, false).build();
         final AbstractAuditLog al = AuditTestUtils.createAuditLog(settings, null, null, AbstractSecurityUnitTest.MOCK_POOL, null, cs);
         for (AuditCategory category : AuditCategory.values()) {
-            Assert.assertFalse(al.checkRestFilter(category, "user", mock(SecurityRequestChannel.class)));
+            Assert.assertFalse(al.checkRestFilter(category, "user", mock(SecurityRequest.class)));
         }
     }
 
@@ -192,9 +192,9 @@ public class AuditlogTest {
         final AbstractAuditLog al = AuditTestUtils.createAuditLog(settings, null, null, AbstractSecurityUnitTest.MOCK_POOL, null, cs);
 
         // GRANTED_PRIVILEGES should be suppressed (in unified)
-        Assert.assertFalse(al.checkRestFilter(AuditCategory.GRANTED_PRIVILEGES, "user", mock(SecurityRequestChannel.class)));
+        Assert.assertFalse(al.checkRestFilter(AuditCategory.GRANTED_PRIVILEGES, "user", mock(SecurityRequest.class)));
         // FAILED_LOGIN should NOT be suppressed (not in unified, and split rest is empty)
-        Assert.assertTrue(al.checkRestFilter(AuditCategory.FAILED_LOGIN, "user", mock(SecurityRequestChannel.class)));
+        Assert.assertTrue(al.checkRestFilter(AuditCategory.FAILED_LOGIN, "user", mock(SecurityRequest.class)));
     }
 
     @Test
@@ -213,15 +213,15 @@ public class AuditlogTest {
 
         // MISSING_PRIVILEGES suppressed on both layers (in unified)
         Assert.assertFalse(al.checkTransportFilter(AuditCategory.MISSING_PRIVILEGES, "action", "user", mock(TransportRequest.class)));
-        Assert.assertFalse(al.checkRestFilter(AuditCategory.MISSING_PRIVILEGES, "user", mock(SecurityRequestChannel.class)));
+        Assert.assertFalse(al.checkRestFilter(AuditCategory.MISSING_PRIVILEGES, "user", mock(SecurityRequest.class)));
 
         // AUTHENTICATED suppressed on REST (in split rest), but NOT on transport
-        Assert.assertFalse(al.checkRestFilter(AuditCategory.AUTHENTICATED, "user", mock(SecurityRequestChannel.class)));
+        Assert.assertFalse(al.checkRestFilter(AuditCategory.AUTHENTICATED, "user", mock(SecurityRequest.class)));
         Assert.assertTrue(al.checkTransportFilter(AuditCategory.AUTHENTICATED, "action", "user", mock(TransportRequest.class)));
 
         // FAILED_LOGIN suppressed on transport (in split transport), but NOT on REST
         Assert.assertFalse(al.checkTransportFilter(AuditCategory.FAILED_LOGIN, "action", "user", mock(TransportRequest.class)));
-        Assert.assertTrue(al.checkRestFilter(AuditCategory.FAILED_LOGIN, "user", mock(SecurityRequestChannel.class)));
+        Assert.assertTrue(al.checkRestFilter(AuditCategory.FAILED_LOGIN, "user", mock(SecurityRequest.class)));
     }
 
     @Test

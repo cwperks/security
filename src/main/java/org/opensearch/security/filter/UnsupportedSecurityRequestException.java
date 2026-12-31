@@ -14,9 +14,9 @@ package org.opensearch.security.filter;
 import org.opensearch.OpenSearchException;
 
 /** Thrown when a security rest channel is not supported */
-public class SecurityRequestChannelUnsupported extends OpenSearchException {
+public class UnsupportedSecurityRequestException extends OpenSearchException {
 
-    public SecurityRequestChannelUnsupported(String msg, Object... args) {
+    public UnsupportedSecurityRequestException(String msg, Object... args) {
         super(msg, args);
     }
 }

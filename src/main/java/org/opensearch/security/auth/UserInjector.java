@@ -43,7 +43,7 @@ import org.opensearch.common.settings.Settings;
 import org.opensearch.core.common.transport.TransportAddress;
 import org.opensearch.core.rest.RestStatus;
 import org.opensearch.security.auditlog.AuditLog;
-import org.opensearch.security.filter.SecurityRequestChannel;
+import org.opensearch.security.filter.SecurityRequest;
 import org.opensearch.security.http.XFFResolver;
 import org.opensearch.security.support.ConfigConstants;
 import org.opensearch.security.user.User;
@@ -163,7 +163,7 @@ public class UserInjector {
         return new TransportAddress(iAdress, port);
     }
 
-    boolean injectUser(SecurityRequestChannel request) {
+    boolean injectUser(SecurityRequest request) {
         Result injectedUser = getInjectedUser();
         if (injectedUser == null) {
             return false;

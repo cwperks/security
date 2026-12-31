@@ -65,9 +65,8 @@ import org.opensearch.security.auth.internal.NoOpAuthenticationBackend;
 import org.opensearch.security.auth.internal.PasswordVerificationThrottle;
 import org.opensearch.security.configuration.AdminDNs;
 import org.opensearch.security.configuration.ClusterInfoHolder;
-import org.opensearch.security.filter.GrpcRequestChannel;
+import org.opensearch.security.filter.GrpcRequest;
 import org.opensearch.security.filter.SecurityRequest;
-import org.opensearch.security.filter.SecurityRequestChannel;
 import org.opensearch.security.filter.SecurityResponse;
 import org.opensearch.security.http.XFFResolver;
 import org.opensearch.security.securityconf.DynamicConfigModel;
@@ -280,10 +279,10 @@ public class BackendRegistry {
     /**
      * Iterates through configured auth domains, extracting credentials from the request and thread context.
      * Credentials are authenticated with the auth backend. Resulting user and roles are stashed in the thread context.
-     * @param request specifying HTTP headers, client ip, and channel to send error response.
-     * @return true if any user is authenticated for this request.
+     * @param request specifying HTTP headers and client IP.
+     * @return a rejection or challenge response, or empty after successful authentication.
      */
-    public boolean authenticate(final SecurityRequestChannel request) {
+    public Optional<SecurityResponse> authenticate(final SecurityRequest request) {
         /*
         Over gRPC, we do not support the full set of authentication features.
         - Auth domain support is limited to JWT, Basic and Proxy only.
@@ -291,11 +290,11 @@ public class BackendRegistry {
         - Tenant headers are unsupported.
         - Anonymous auth is unsupported.
          */
-        boolean gRPC = request instanceof GrpcRequestChannel;
+        boolean gRPC = request instanceof GrpcRequest;
         final boolean isDebugEnabled = log.isDebugEnabled();
 
-        if (checkRemoteAddrBlocked(request)) {
-            return false;
+        if (isRemoteAddressBlocked(request)) {
+            return Optional.of(new SecurityResponse(SC_UNAUTHORIZED, "Authentication finally failed"));
         }
 
         /*
@@ -311,7 +310,7 @@ public class BackendRegistry {
             User superuser = new User(sslPrincipal);
             threadContext.putPersistent(ConfigConstants.OPENDISTRO_SECURITY_AUTHENTICATED_USER, superuser);
             threadContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_USER, superuser);
-            return true;
+            return Optional.empty();
         }
 
         /*
@@ -319,11 +318,12 @@ public class BackendRegistry {
          */
         if (userInjector.injectUser(request)) {
             // ThreadContext injected user
-            return true;
+            return Optional.empty();
         }
 
-        if (!checkInitialized(request)) {
-            return false;
+        Optional<SecurityResponse> initializationFailure = checkInitialized();
+        if (initializationFailure.isPresent()) {
+            return initializationFailure;
         }
 
         final TransportAddress remoteAddress = resolveRemoteAddress(request);
@@ -419,10 +419,9 @@ public class BackendRegistry {
                     ac.getFailureReason().name()
                 );
                 notifyIpAuthFailureListeners(request, authCredentials);
-                request.queueForSending(
+                return Optional.of(
                     challengeResponse.orElseGet(() -> new SecurityResponse(SC_UNAUTHORIZED, "Authentication finally failed"))
                 );
-                return false;
             }
 
             /*
@@ -483,8 +482,7 @@ public class BackendRegistry {
                             log.warn("No 'Authorization' header, send 401 and 'WWW-Authenticate Basic'");
                         }
                         notifyIpAuthFailureListeners(request, authCredentials);
-                        request.queueForSending(restResponse.get());
-                        return false;
+                        return restResponse;
                     }
                 } else {
                     // no reRequest possible
@@ -504,8 +502,7 @@ public class BackendRegistry {
                     final Optional<SecurityResponse> restResponse = httpAuthenticator.reRequestAuthentication(request, ac);
                     if (restResponse.isPresent()) {
                         notifyIpAuthFailureListeners(request, ac);
-                        request.queueForSending(restResponse.get());
-                        return false;
+                        return restResponse;
                     } else {
                         // no reRequest possible
                         continue;
@@ -576,10 +573,9 @@ public class BackendRegistry {
             if (adminDns.isAdmin(authenticatedUser)) {
                 log.error("Cannot authenticate user because admin user is not permitted to login via HTTP");
                 auditLog.logFailedLogin(authenticatedUser.getName(), true, null, request);
-                request.queueForSending(
+                return Optional.of(
                     new SecurityResponse(SC_FORBIDDEN, "Cannot authenticate user because admin user is not permitted to login via HTTP")
                 );
-                return false;
             }
 
             /*
@@ -596,8 +592,7 @@ public class BackendRegistry {
             if (tenant != null) {
                 if (gRPC) {
                     log.warn("gRPC request rejected: tenant selection not supported");
-                    request.queueForSending(new SecurityResponse(SC_BAD_REQUEST, "Tenant selection not supported in gRPC"));
-                    return false;
+                    return Optional.of(new SecurityResponse(SC_BAD_REQUEST, "Tenant selection not supported in gRPC"));
                 }
                 authenticatedUser = authenticatedUser.withRequestedTenant(tenant);
             }
@@ -633,14 +628,13 @@ public class BackendRegistry {
                     notifyIpAuthFailureListeners(request, authCredentials);
                 }
                 logThrottled(throttledUsername, remoteAddress, throttledReason);
-                request.queueForSending(
+                return Optional.of(
                     new SecurityResponse(
                         SC_TOO_MANY_REQUESTS,
                         Map.of("Retry-After", "1"),
                         "Authentication service temporarily unavailable, please retry later"
                     )
                 );
-                return false;
             }
 
             /*
@@ -670,8 +664,7 @@ public class BackendRegistry {
             if (authCredentials == null && anonymousAuthEnabled && isRequestForAnonymousLogin(request.params(), request.getHeaders())) {
                 if (gRPC) {
                     log.error("Anonymous auth not supported over gRPC");
-                    request.queueForSending(new SecurityResponse(SC_BAD_REQUEST, "Anonymous auth not supported over gRPC"));
-                    return false;
+                    return Optional.of(new SecurityResponse(SC_BAD_REQUEST, "Anonymous auth not supported over gRPC"));
                 }
 
                 User anonymousUser = User.ANONYMOUS;
@@ -686,7 +679,7 @@ public class BackendRegistry {
                 if (isDebugEnabled) {
                     log.debug("Anonymous User is authenticated");
                 }
-                return true;
+                return Optional.empty();
             }
 
             log.warn(
@@ -698,59 +691,49 @@ public class BackendRegistry {
 
             notifyIpAuthFailureListeners(request, authCredentials);
 
-            request.queueForSending(
-                challengeResponse.orElseGet(() -> new SecurityResponse(SC_UNAUTHORIZED, "Authentication finally failed"))
-            );
-            return false;
+            return Optional.of(challengeResponse.orElseGet(() -> new SecurityResponse(SC_UNAUTHORIZED, "Authentication finally failed")));
         }
 
-        return authenticated;
+        return Optional.empty();
     }
 
     /**
      * The backend registry may not be initialized due to missing configuration or cluster manager.
      * If not initialized we cannot continue with authenticating "normal" users.
      * (admin/injections still allowed as last resort authentication options).
-     * @param request for sending error response if registry misconfigured.
-     * @return false if uninitialized.
+     * @return an unavailable response if the registry is uninitialized.
      */
-    private boolean checkInitialized(SecurityRequestChannel request) {
+    private Optional<SecurityResponse> checkInitialized() {
         if (!isInitialized()) {
             StringBuilder error = new StringBuilder("OpenSearch Security not initialized.");
             if (!clusterInfoHolder.hasClusterManager()) {
                 error.append(String.format(" %s", ClusterInfoHolder.CLUSTER_MANAGER_NOT_PRESENT));
             }
             log.error("{} (you may need to run securityadmin)", error.toString());
-            request.queueForSending(new SecurityResponse(SC_SERVICE_UNAVAILABLE, error.toString()));
-            return false;
+            return Optional.of(new SecurityResponse(SC_SERVICE_UNAVAILABLE, error.toString()));
         }
-        return true;
+        return Optional.empty();
     }
 
     /**
      * Check the client ip against dynamically updated blocked client registries.
      * Client IPs may become blocked due to rate limiting configurations.
-     * @param request for sending error response if client is blocked.
+     * @param request containing the client IP.
      * @return true if client ip is blocked.
      */
-    private boolean checkRemoteAddrBlocked(SecurityRequestChannel request) {
+    private boolean isRemoteAddressBlocked(SecurityRequest request) {
         final boolean isBlockedBasedOnAddress = request.getRemoteAddress()
             .map(InetSocketAddress::getAddress)
             .map(this::isBlocked)
             .orElse(false);
-        if (isBlockedBasedOnAddress) {
-            if (log.isDebugEnabled()) {
-                InetSocketAddress ipAddress = request.getRemoteAddress().orElse(null);
-                log.debug(
-                    "Rejecting REST request because of blocked address: {}",
-                    ipAddress != null ? "/" + ipAddress.getAddress().getHostAddress() : null
-                );
-            }
-
-            request.queueForSending(new SecurityResponse(SC_UNAUTHORIZED, "Authentication finally failed"));
-            return true;
+        if (isBlockedBasedOnAddress && log.isDebugEnabled()) {
+            InetSocketAddress ipAddress = request.getRemoteAddress().orElse(null);
+            log.debug(
+                "Rejecting REST request because of blocked address: {}",
+                ipAddress != null ? "/" + ipAddress.getAddress().getHostAddress() : null
+            );
         }
-        return false;
+        return isBlockedBasedOnAddress;
     }
 
     /**
@@ -758,7 +741,7 @@ public class BackendRegistry {
      * @param request with remote address.
      * @return remote address.
      */
-    private TransportAddress resolveRemoteAddress(SecurityRequestChannel request) {
+    private TransportAddress resolveRemoteAddress(SecurityRequest request) {
         final TransportAddress remoteAddress = xffResolver.resolve(request);
         final boolean isTraceEnabled = log.isTraceEnabled();
         if (isTraceEnabled) {
@@ -787,7 +770,7 @@ public class BackendRegistry {
         return Optional.ofNullable(request.header("securitytenant")).orElse(request.header("security_tenant"));
     }
 
-    private void notifyIpAuthFailureListeners(SecurityRequestChannel request, AuthCredentials authCredentials) {
+    private void notifyIpAuthFailureListeners(SecurityRequest request, AuthCredentials authCredentials) {
         // A request without credentials cannot guess any, and counting it lets unauthenticated traffic block a shared address.
         // The header check keeps counting a token that its authenticator rejects during extraction, such as an invalid JWT.
         if (authCredentials == null && request.header(HttpHeaders.AUTHORIZATION) == null) {
