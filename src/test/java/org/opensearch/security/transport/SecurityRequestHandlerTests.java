@@ -69,6 +69,8 @@ import org.opensearch.security.ssl.SslExceptionHandler;
 import org.opensearch.security.ssl.transport.DefaultPrincipalExtractor;
 import org.opensearch.security.ssl.transport.SSLConfig;
 import org.opensearch.security.support.ConfigConstants;
+import org.opensearch.security.support.HeaderHelper;
+import org.opensearch.security.support.SecuritySettings;
 import org.opensearch.security.test.helper.file.FileHelper;
 import org.opensearch.security.user.User;
 import org.opensearch.security.user.UserFactory;
@@ -81,6 +83,7 @@ import org.opensearch.transport.TransportRequestHandler;
 import tools.jackson.core.type.TypeReference;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
@@ -303,9 +306,8 @@ public class SecurityRequestHandlerTests {
         assertEquals(IndexRequest.class.getSimpleName(), bulkActionClass.get());
     }
 
-    @Test
-    public void testComposedSecurityInterceptorHandlerHandlesLocalAndRemoteClusterNodeRequests() throws Exception {
-        final SecurityInterceptor interceptor = new SecurityInterceptor(
+    private SecurityInterceptor createDualModeInterceptor() {
+        return new SecurityInterceptor(
             Settings.EMPTY,
             threadPool,
             null,
@@ -316,12 +318,39 @@ public class SecurityRequestHandlerTests {
             new SslExceptionHandler() {
             },
             new ClusterInfoHolder("local-cluster"),
-            SSLConfig.NO_SSL_CONFIG,
+            new SSLConfig(Settings.builder().put(SecuritySettings.SSL_DUAL_MODE_SETTING.getKey(), true).build()),
             () -> false,
             userFactory,
             remoteClusterIdentityPolicy
         );
+    }
 
+    @Test
+    public void testPlaintextDualModePreservesRolesWhenIgnoringCcsSourceRoles() throws Exception {
+        final SecurityInterceptor interceptor = createDualModeInterceptor();
+        final User user = new User("alice").withSecurityRoles(Set.of("reader"));
+        final User authenticated = new User("bob").withSecurityRoles(Set.of("writer"));
+        // A cluster name alone cannot establish a remote node identity without a peer certificate.
+        threadContext.putHeader("_opendistro_security_remotecn", "remote-cluster");
+        threadContext.putHeader(ConfigConstants.OPENDISTRO_SECURITY_USER_HEADER, user.toSerializedBase64());
+        threadContext.putHeader(ConfigConstants.OPENDISTRO_SECURITY_AUTHENTICATED_USER_HEADER, authenticated.toSerializedBase64());
+        final AtomicReference<User> effectiveUser = new AtomicReference<>();
+        final TransportRequestHandler<TransportRequest> handler = interceptor.getHandler(ACTION, (req, ch, t) -> {
+            assertEquals(Boolean.TRUE, threadContext.getTransient(ConfigConstants.SECURITY_SSL_DUAL_MODE_SKIP_SECURITY));
+            assertFalse(HeaderHelper.isLocalClusterNodeRequest(threadContext));
+            assertFalse(HeaderHelper.isRemoteClusterNodeRequest(threadContext));
+            effectiveUser.set(threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER));
+            User restored = (User) threadContext.getPersistent(ConfigConstants.OPENDISTRO_SECURITY_AUTHENTICATED_USER);
+            assertEquals(authenticated.getSecurityRoles(), restored.getSecurityRoles());
+        });
+        handler.messageReceived(request, new SimpleTransportChannel("transport"), task);
+        assertEquals(user.getSecurityRoles(), effectiveUser.get().getSecurityRoles());
+        assertNull(threadContext.getTransient(ConfigConstants.SECURITY_SSL_DUAL_MODE_SKIP_SECURITY));
+    }
+
+    @Test
+    public void testComposedSecurityInterceptorHandlerHandlesLocalAndRemoteClusterNodeRequests() throws Exception {
+        final SecurityInterceptor interceptor = createDualModeInterceptor();
         final SimpleTransportChannel streamChannel = new SimpleTransportChannel("stream-transport").withAttribute(
             "ssl_session",
             new NodeCertSslSession(nodeCertChain)
@@ -334,6 +363,7 @@ public class SecurityRequestHandlerTests {
             threadContext.putHeader(ConfigConstants.OPENDISTRO_SECURITY_USER_HEADER, sourceUser.toSerializedBase64());
             final AtomicReference<User> localUser = new AtomicReference<>();
             final TransportRequestHandler<TransportRequest> localComposed = interceptor.getHandler(ACTION, (req, ch, t) -> {
+                assertFalse(HeaderHelper.isDualModeRequest(threadContext));
                 assertEquals(
                     Boolean.TRUE,
                     threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_SSL_TRANSPORT_INTERCLUSTER_REQUEST)
@@ -351,6 +381,7 @@ public class SecurityRequestHandlerTests {
             threadContext.putHeader(ConfigConstants.OPENDISTRO_SECURITY_USER_HEADER, sourceUser.toSerializedBase64());
             final AtomicReference<User> remoteUser = new AtomicReference<>();
             final TransportRequestHandler<TransportRequest> remoteComposed = interceptor.getHandler(ACTION, (req, ch, t) -> {
+                assertFalse(HeaderHelper.isDualModeRequest(threadContext));
                 assertEquals(
                     Boolean.TRUE,
                     threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_SSL_TRANSPORT_TRUSTED_CLUSTER_REQUEST)

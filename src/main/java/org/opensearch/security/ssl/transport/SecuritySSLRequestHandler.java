@@ -220,7 +220,7 @@ public final class SecuritySSLRequestHandler<T extends TransportRequest> impleme
     }
 
     private boolean handleDualModeBypass(TransportRequest request, ThreadContext threadContext) {
-        if (threadContext.getTransient(ConfigConstants.SECURITY_SSL_DUAL_MODE_SKIP_SECURITY) != Boolean.TRUE) {
+        if (!HeaderHelper.isDualModeRequest(threadContext)) {
             return false;
         }
         if (hasPrepopulatedIdentityWithoutAddress(threadContext)) {
@@ -229,9 +229,6 @@ public final class SecuritySSLRequestHandler<T extends TransportRequest> impleme
         if (threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_ORIGIN) == null
             && threadContext.getHeader(ConfigConstants.OPENDISTRO_SECURITY_ORIGIN_HEADER) == null) {
             threadContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_ORIGIN, Origin.TRANSPORT.toString());
-        }
-        if (threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_SSL_TRANSPORT_TRUSTED_CLUSTER_REQUEST) == null) {
-            threadContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_SSL_TRANSPORT_TRUSTED_CLUSTER_REQUEST, Boolean.TRUE);
         }
         return true;
     }

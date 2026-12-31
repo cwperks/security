@@ -67,7 +67,11 @@ public class HeaderHelper {
             return null;
         }
 
-        if (isLocalClusterNodeRequest(context) || isRemoteClusterNodeRequest(context) || isDirectRequest(context)) {
+        // Dual mode already permits forwarded headers during migration, independently of certificate identity.
+        if (isLocalClusterNodeRequest(context)
+            || isRemoteClusterNodeRequest(context)
+            || isDualModeRequest(context)
+            || isDirectRequest(context)) {
             return context.getHeader(headerName);
         }
 
@@ -85,6 +89,12 @@ public class HeaderHelper {
         return null;
     }
 
+    /** A plaintext transport request admitted by dual mode. TLS connections on the same node do not qualify. */
+    public static boolean isDualModeRequest(final ThreadContext context) {
+        return context.getTransient(ConfigConstants.SECURITY_SSL_DUAL_MODE_SKIP_SECURITY) == Boolean.TRUE;
+    }
+
+    /** A node certificate was accepted and the supplied cluster name did not match the local cluster. */
     public static boolean isRemoteClusterNodeRequest(final ThreadContext context) {
         return context.getTransient(ConfigConstants.OPENDISTRO_SECURITY_SSL_TRANSPORT_TRUSTED_CLUSTER_REQUEST) == Boolean.TRUE;
     }

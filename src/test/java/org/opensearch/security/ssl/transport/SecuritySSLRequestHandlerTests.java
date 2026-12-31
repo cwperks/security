@@ -280,10 +280,9 @@ public class SecuritySSLRequestHandlerTests {
             invoked.set(true);
             assertEquals(REMOTE_ADDRESS, threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_REMOTE_ADDRESS));
             assertEquals(Origin.TRANSPORT.toString(), threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_ORIGIN));
-            assertEquals(
-                Boolean.TRUE,
-                threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_SSL_TRANSPORT_TRUSTED_CLUSTER_REQUEST)
-            );
+            assertEquals(Boolean.TRUE, threadContext.getTransient(ConfigConstants.SECURITY_SSL_DUAL_MODE_SKIP_SECURITY));
+            assertNull(threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_SSL_TRANSPORT_TRUSTED_CLUSTER_REQUEST));
+            assertNull(threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_SSL_TRANSPORT_INTERCLUSTER_REQUEST));
         });
 
         handler.messageReceived(request, channel, newTask("internal:cluster/coordination/join"));
