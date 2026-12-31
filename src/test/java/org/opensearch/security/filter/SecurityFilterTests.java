@@ -11,6 +11,7 @@
 
 package org.opensearch.security.filter;
 
+import java.net.InetSocketAddress;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
@@ -31,6 +32,7 @@ import org.opensearch.common.settings.Settings;
 import org.opensearch.common.util.concurrent.ThreadContext;
 import org.opensearch.core.action.ActionListener;
 import org.opensearch.core.action.ActionResponse;
+import org.opensearch.core.common.transport.TransportAddress;
 import org.opensearch.core.rest.RestStatus;
 import org.opensearch.security.action.whoami.WhoAmIAction;
 import org.opensearch.security.auditlog.AuditLog;
@@ -90,6 +92,64 @@ public class SecurityFilterTests extends LuceneTestCase {
                         .build(),
                     WildcardMatcher.from(ImmutableSet.of("immutable1", "immutable2")) }, }
         );
+    }
+
+    @SuppressWarnings("unchecked")
+    @Test
+    public void testPlaintextDualModeStillRequiresTransportCompatibilityForMissingUser() {
+        final ThreadPool threadPool = new ThreadPool(Settings.builder().put("node.name", "mock").build());
+        final ThreadContext context = threadPool.getThreadContext();
+        try (ThreadContext.StoredContext ignored = context.stashContext()) {
+            context.putTransient(ConfigConstants.OPENDISTRO_SECURITY_CHANNEL_TYPE, "transport");
+            context.putTransient(ConfigConstants.SECURITY_SSL_DUAL_MODE_SKIP_SECURITY, Boolean.TRUE);
+            final ActionRequest request = mock(ActionRequest.class);
+            when(request.remoteAddress()).thenReturn(new TransportAddress(new InetSocketAddress("127.0.0.1", 9300)));
+            final String action = "indices:data/read/search";
+            final CompatConfig compat = mock(CompatConfig.class);
+            final PrivilegesConfiguration privileges = mock(PrivilegesConfiguration.class);
+            final PrivilegesEvaluator evaluator = mock(PrivilegesEvaluator.class);
+            when(privileges.privilegesEvaluator()).thenReturn(evaluator);
+            final SecurityFilter filter = new SecurityFilter(
+                settings,
+                privileges,
+                mock(AdminDNs.class),
+                mock(DlsFlsRequestValve.class),
+                mock(AuditLog.class),
+                threadPool,
+                mock(ClusterService.class),
+                compat,
+                mock(XFFResolver.class),
+                mock(ResourceAccessEvaluator.class)
+            );
+            final ActionListener<ActionResponse> listener = mock(ActionListener.class);
+            final ActionFilterChain<ActionRequest, ActionResponse> chain = mock(ActionFilterChain.class);
+
+            when(compat.transportInterClusterAuthEnabled()).thenReturn(true);
+            filter.apply(null, action, request, ActionRequestMetadata.empty(), listener, chain);
+            final ArgumentCaptor<OpenSearchSecurityException> failure = ArgumentCaptor.forClass(OpenSearchSecurityException.class);
+            verify(listener).onFailure(failure.capture());
+            assertTrue(failure.getValue().getMessage().contains("No user found"));
+            verifyNoMoreInteractions(chain);
+
+            when(compat.transportInterClusterAuthEnabled()).thenReturn(false);
+            filter.apply(null, action, request, ActionRequestMetadata.empty(), listener, chain);
+            verify(chain).proceed(null, action, request, listener);
+            verifyNoMoreInteractions(listener);
+
+            // Passive mode supplies the default user and still requires privilege evaluation.
+            when(compat.transportInterClusterAuthEnabled()).thenReturn(true);
+            when(compat.transportInterClusterPassiveAuthEnabled()).thenReturn(true);
+            final PrivilegesEvaluationContext evaluation = mock(PrivilegesEvaluationContext.class);
+            when(evaluator.createContext(any(), any(), any(), any(), any())).thenReturn(evaluation);
+            when(evaluator.evaluate(evaluation)).thenReturn(PrivilegesEvaluatorResponse.ok());
+            context.putTransient(ConfigConstants.OPENDISTRO_SECURITY_USER_INFO_THREAD_CONTEXT, "default");
+            filter.apply(null, action, request, ActionRequestMetadata.empty(), listener, chain);
+            verify(evaluator).createContext(same(User.DEFAULT_TRANSPORT_USER), any(), any(), any(), any());
+            verify(evaluator).evaluate(evaluation);
+            verifyNoMoreInteractions(listener);
+        } finally {
+            ThreadPool.terminate(threadPool, 10, TimeUnit.SECONDS);
+        }
     }
 
     @Test

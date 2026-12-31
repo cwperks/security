@@ -227,7 +227,6 @@ public class SecurityFilter implements ActionFilter {
             }
             final boolean userIsAdmin = isUserAdmin(user, adminDns);
             final boolean localClusterNodeRequest = HeaderHelper.isLocalClusterNodeRequest(threadContext);
-            final boolean remoteClusterNodeRequest = HeaderHelper.isRemoteClusterNodeRequest(threadContext);
             final boolean confRequest = "true".equals(
                 HeaderHelper.getSafeFromHeader(threadContext, ConfigConstants.OPENDISTRO_SECURITY_CONF_REQUEST_HEADER)
             );
@@ -356,41 +355,37 @@ public class SecurityFilter implements ActionFilter {
                     return;
                 }
 
-                boolean skipSecurityIfDualMode = threadContext.getTransient(
-                    ConfigConstants.SECURITY_SSL_DUAL_MODE_SKIP_SECURITY
-                ) == Boolean.TRUE;
-                if ((localClusterNodeRequest || remoteClusterNodeRequest || request.remoteAddress() == null)
-                    && !compatConfig.transportInterClusterAuthEnabled()) {
+                // Plaintext peers retain the existing transport compatibility paths without acquiring a node identity.
+                final boolean allowTransportCompatibility = localClusterNodeRequest
+                    || HeaderHelper.isRemoteClusterNodeRequest(threadContext)
+                    || HeaderHelper.isDualModeRequest(threadContext)
+                    || request.remoteAddress() == null;
+                if (allowTransportCompatibility && !compatConfig.transportInterClusterAuthEnabled()) {
                     proceedKeepingCause(chain, task, action, request, listener);
                     return;
-                } else if ((localClusterNodeRequest
-                    || remoteClusterNodeRequest
-                    || request.remoteAddress() == null
-                    || skipSecurityIfDualMode) && compatConfig.transportInterClusterPassiveAuthEnabled()) {
-                        log.info("Transport auth in passive mode and no user found. Injecting default user");
-                        user = User.DEFAULT_TRANSPORT_USER;
-                        threadContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_USER, user);
-                        if (threadContext.getPersistent(ConfigConstants.OPENDISTRO_SECURITY_AUTHENTICATED_USER) == null) {
-                            threadContext.putPersistent(ConfigConstants.OPENDISTRO_SECURITY_AUTHENTICATED_USER, user);
-                        }
-                    } else {
-                        log.error(
-                            "No user found for "
-                                + action
-                                + " from "
-                                + request.remoteAddress()
-                                + " "
-                                + threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_ORIGIN)
-                                + " via "
-                                + threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_CHANNEL_TYPE)
-                                + " "
-                                + threadContext.getHeaders()
-                        );
-                        listener.onFailure(
-                            new OpenSearchSecurityException("No user found for " + action, RestStatus.INTERNAL_SERVER_ERROR)
-                        );
-                        return;
+                } else if (allowTransportCompatibility && compatConfig.transportInterClusterPassiveAuthEnabled()) {
+                    log.info("Transport auth in passive mode and no user found. Injecting default user");
+                    user = User.DEFAULT_TRANSPORT_USER;
+                    threadContext.putTransient(ConfigConstants.OPENDISTRO_SECURITY_USER, user);
+                    if (threadContext.getPersistent(ConfigConstants.OPENDISTRO_SECURITY_AUTHENTICATED_USER) == null) {
+                        threadContext.putPersistent(ConfigConstants.OPENDISTRO_SECURITY_AUTHENTICATED_USER, user);
                     }
+                } else {
+                    log.error(
+                        "No user found for "
+                            + action
+                            + " from "
+                            + request.remoteAddress()
+                            + " "
+                            + threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_ORIGIN)
+                            + " via "
+                            + threadContext.getTransient(ConfigConstants.OPENDISTRO_SECURITY_CHANNEL_TYPE)
+                            + " "
+                            + threadContext.getHeaders()
+                    );
+                    listener.onFailure(new OpenSearchSecurityException("No user found for " + action, RestStatus.INTERNAL_SERVER_ERROR));
+                    return;
+                }
             }
 
             final PrivilegesEvaluator eval = this.privilegesConfiguration.privilegesEvaluator();
