@@ -12,11 +12,10 @@
 package org.opensearch.security.filter;
 
 import java.net.InetSocketAddress;
-import java.util.HashMap;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import javax.net.ssl.SSLEngine;
 
 import org.opensearch.rest.RestRequest;
@@ -64,19 +63,13 @@ public final class OpenSearchRequest implements SecurityRequest {
     }
 
     @Override
-    public Map<String, String> params() {
-        return new HashMap<>(underlyingRequest.params()) {
-            @Override
-            public String get(Object key) {
-                return underlyingRequest.param((String) key);
-            }
-        };
+    public String param(String name) {
+        return underlyingRequest.param(name);
     }
 
     @Override
-    public Set<String> getUnconsumedParams() {
-        // params() Map consumes explict parameter access
-        return Set.of();
+    public Map<String, String> params() {
+        return Collections.unmodifiableMap(underlyingRequest.params());
     }
 
     /** Gets access to the underlying request object */

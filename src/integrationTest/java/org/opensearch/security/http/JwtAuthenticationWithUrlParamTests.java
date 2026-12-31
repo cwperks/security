@@ -114,6 +114,16 @@ public class JwtAuthenticationWithUrlParamTests {
     }
 
     @Test
+    public void shouldConsumeUrlParameterWhenAuthorizationHeaderTakesPrecedence() {
+        Header header = tokenFactory.generateValidToken(ADMIN_USER.getName());
+        try (TestRestClient client = cluster.getRestClient()) {
+            HttpResponse response = client.getAuthInfo(Map.of(TOKEN_URL_PARAM, "ignored"), header);
+            response.assertStatusCode(200);
+            assertThat(response.getTextFromJsonBody(POINTER_USERNAME), equalTo(ADMIN_USER.getName()));
+        }
+    }
+
+    @Test
     public void testUnauthenticatedRequest() {
         try (TestRestClient client = cluster.getRestClient()) {
             HttpResponse response = client.getAuthInfo();

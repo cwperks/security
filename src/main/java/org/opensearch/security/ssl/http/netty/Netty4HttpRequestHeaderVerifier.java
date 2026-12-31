@@ -43,7 +43,7 @@ public class Netty4HttpRequestHeaderVerifier extends SimpleChannelInboundHandler
     public static final AttributeKey<ThreadContext.StoredContext> CONTEXT_TO_RESTORE = AttributeKey.newInstance(
         "opensearch-http-request-thread-context"
     );
-    public static final AttributeKey<Set<String>> UNCONSUMED_PARAMS = AttributeKey.newInstance("opensearch-http-request-consumed-params");
+    public static final AttributeKey<Set<String>> PARAMS_TO_CONSUME = AttributeKey.newInstance("opensearch-http-request-consumed-params");
     public static final AttributeKey<SecurityResponse> EARLY_RESPONSE = AttributeKey.newInstance("opensearch-http-early-response");
 
     private final SecurityRestFilter restFilter;
@@ -86,7 +86,7 @@ public class Netty4HttpRequestHeaderVerifier extends SimpleChannelInboundHandler
         // them behind, so drop what the previous request on this connection may have left.
         ctx.channel().attr(Netty4HttpRequestHeaderVerifier.EARLY_RESPONSE).set(null);
         ctx.channel().attr(Netty4HttpRequestHeaderVerifier.CONTEXT_TO_RESTORE).set(null);
-        ctx.channel().attr(Netty4HttpRequestHeaderVerifier.UNCONSUMED_PARAMS).set(null);
+        ctx.channel().attr(Netty4HttpRequestHeaderVerifier.PARAMS_TO_CONSUME).set(null);
 
         final Netty4HttpChannel httpChannel = getHttpChannel(ctx);
 
@@ -97,7 +97,7 @@ public class Netty4HttpRequestHeaderVerifier extends SimpleChannelInboundHandler
 
             final var authenticationFailure = restFilter.checkAndAuthenticateRequest(securityRequest);
 
-            ctx.channel().attr(Netty4HttpRequestHeaderVerifier.UNCONSUMED_PARAMS).set(securityRequest.getUnconsumedParams());
+            ctx.channel().attr(Netty4HttpRequestHeaderVerifier.PARAMS_TO_CONSUME).set(securityRequest.getParamsToConsume());
 
             ThreadContext.StoredContext contextToRestore = threadPool.getThreadContext().newStoredContext(false, true);
             ctx.channel().attr(Netty4HttpRequestHeaderVerifier.CONTEXT_TO_RESTORE).set(contextToRestore);

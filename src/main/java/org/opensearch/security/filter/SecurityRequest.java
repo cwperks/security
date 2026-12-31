@@ -48,9 +48,16 @@ public interface SecurityRequest {
         return headersMap.map(headers -> headers.get(headerName)).map(List::stream).flatMap(Stream::findFirst).orElse(null);
     }
 
-    /** The parameters associated with this request */
+    /** Reads one parameter and marks it consumed for REST request validation. */
+    default String param(String name) {
+        return params().get(name);
+    }
+
+    /** Inspect parameters without consuming them, for example when writing an audit event. */
     Map<String, String> params();
 
-    /** The list of parameters that have been accessed but not recorded as being consumed */
-    Set<String> getUnconsumedParams();
+    /** Parameters read before a RestRequest existed that still need to be consumed at REST dispatch. */
+    default Set<String> getParamsToConsume() {
+        return Set.of();
+    }
 }

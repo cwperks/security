@@ -38,7 +38,8 @@ public final class NettyRequest implements SecurityRequest {
 
     private final HttpRequest underlyingRequest;
     private final HttpChannel underlyingChannel;
-    private final Supplier<CheckedAccessMap> parameters = Suppliers.memoize(() -> new CheckedAccessMap(params(uri())));
+    private final Supplier<Map<String, String>> parameters = Suppliers.memoize(() -> params(uri()));
+    private final Set<String> paramsToConsume = new HashSet<>();
 
     NettyRequest(final HttpRequest request, final HttpChannel channel) {
         this.underlyingRequest = request;
@@ -79,13 +80,19 @@ public final class NettyRequest implements SecurityRequest {
     }
 
     @Override
+    public String param(String name) {
+        paramsToConsume.add(name);
+        return params().get(name);
+    }
+
+    @Override
     public Map<String, String> params() {
         return parameters.get();
     }
 
     @Override
-    public Set<String> getUnconsumedParams() {
-        return parameters.get().accessedKeys();
+    public Set<String> getParamsToConsume() {
+        return paramsToConsume;
     }
 
     private static Map<String, String> params(String uri) {
@@ -100,28 +107,6 @@ public final class NettyRequest implements SecurityRequest {
             }
         }
 
-        return params;
-    }
-
-    /** Records access of any keys if explicitly requested from this map */
-    private static class CheckedAccessMap extends HashMap<String, String> {
-        private final Set<String> accessedKeys = new HashSet<>();
-
-        public CheckedAccessMap(final Map<String, String> map) {
-            super(map);
-        }
-
-        @Override
-        public String get(final Object key) {
-            // Never noticed this about java's map interface the getter is not generic
-            if (key instanceof String) {
-                accessedKeys.add((String) key);
-            }
-            return super.get(key);
-        }
-
-        public Set<String> accessedKeys() {
-            return accessedKeys;
-        }
+        return Collections.unmodifiableMap(params);
     }
 }

@@ -730,10 +730,5 @@ public class BackendRegistryPasswordVerificationLimitTest {
             return Collections.emptyMap();
         }
 
-        @Override
-        public Set<String> getUnconsumedParams() {
-            return Collections.emptySet();
-        }
-
     }
 }
