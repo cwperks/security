@@ -175,12 +175,9 @@ public class SecurityRestFilter {
                 }
             });
 
-            NettyAttribute.popFrom(request, Netty4HttpRequestHeaderVerifier.UNCONSUMED_PARAMS).ifPresent(unconsumedParams -> {
-                for (String unconsumedParam : unconsumedParams) {
-                    // Consume the parameter on the RestRequest
-                    request.param(unconsumedParam);
-                }
-            });
+            // Replay parameter reads from authentication before REST validates unused parameters.
+            NettyAttribute.popFrom(request, Netty4HttpRequestHeaderVerifier.PARAMS_TO_CONSUME)
+                .ifPresent(names -> names.forEach(request::param));
 
             // Stash audit correlation ID: use X-Request-Id header if present, otherwise generate UUID
             if (threadContext.getTransient(ConfigConstants.SECURITY_AUDIT_REQUEST_ID) == null) {

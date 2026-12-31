@@ -93,14 +93,14 @@ public class Netty4HttpRequestHeaderVerifierTests {
 
     @Test
     public void failedRequestDoesNotInheritAttributesLeftByPreviousRequest() throws Exception {
-        channel.attr(Netty4HttpRequestHeaderVerifier.UNCONSUMED_PARAMS).set(Set.of("left-behind"));
+        channel.attr(Netty4HttpRequestHeaderVerifier.PARAMS_TO_CONSUME).set(Set.of("left-behind"));
         channel.attr(Netty4HttpRequestHeaderVerifier.CONTEXT_TO_RESTORE).set(() -> {});
 
         // The verifier stores neither attribute for a request it fails on, so anything read back is a leftover
         doThrow(new OpenSearchSecurityException("failed")).when(restFilter).checkAndAuthenticateRequest(any());
         channel.writeInbound(request("/_search"));
 
-        assertThat(channel.attr(Netty4HttpRequestHeaderVerifier.UNCONSUMED_PARAMS).get(), is(nullValue()));
+        assertThat(channel.attr(Netty4HttpRequestHeaderVerifier.PARAMS_TO_CONSUME).get(), is(nullValue()));
         assertThat(channel.attr(Netty4HttpRequestHeaderVerifier.CONTEXT_TO_RESTORE).get(), is(nullValue()));
         assertThat(channel.attr(Netty4HttpRequestHeaderVerifier.EARLY_RESPONSE).get(), is(notNullValue()));
     }

@@ -174,7 +174,7 @@ public class GrpcRequestTest extends LuceneTestCase {
         GrpcRequest request = new GrpcRequest(serverCall, metadata);
 
         assertTrue(request.params().isEmpty());
-        assertTrue(request.getUnconsumedParams().isEmpty());
+        assertTrue(request.getParamsToConsume().isEmpty());
     }
 
     @Test

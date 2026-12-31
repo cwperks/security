@@ -197,11 +197,10 @@ public abstract class AbstractHTTPJwtAuthenticator implements HTTPAuthenticator,
         }
 
         if (jwtUrlParameter != null) {
+            // Consume the configured parameter even when the header takes precedence.
+            String urlToken = request.param(jwtUrlParameter);
             if (jwtToken == null || jwtToken.isEmpty()) {
-                jwtToken = request.params().get(jwtUrlParameter);
-            } else {
-                // just consume to avoid "contains unrecognized parameter"
-                request.params().get(jwtUrlParameter);
+                jwtToken = urlToken;
             }
         }
 

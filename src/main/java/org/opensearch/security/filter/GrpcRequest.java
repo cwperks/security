@@ -17,7 +17,6 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.TreeMap;
 import javax.net.ssl.SSLEngine;
 
@@ -140,11 +139,6 @@ public class GrpcRequest implements SecurityRequest {
     @Override
     public Map<String, String> params() {
         return Collections.emptyMap();
-    }
-
-    @Override
-    public Set<String> getUnconsumedParams() {
-        return Set.of();
     }
 
 }

@@ -25,7 +25,6 @@ import java.util.Date;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLEngine;
@@ -238,11 +237,6 @@ public class SSLRequestHelperTests {
             @Override
             public Map<String, String> params() {
                 return Collections.emptyMap();
-            }
-
-            @Override
-            public Set<String> getUnconsumedParams() {
-                return Collections.emptySet();
             }
         };
     }

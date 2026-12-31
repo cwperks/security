@@ -135,11 +135,12 @@ public class HTTPJwtAuthenticator implements HTTPAuthenticator {
             jwtToken = null;
         }
 
-        if ((jwtToken == null || jwtToken.isEmpty()) && jwtUrlParameter != null) {
-            jwtToken = request.params().get(jwtUrlParameter);
-        } else {
-            // just consume to avoid "contains unrecognized parameter"
-            request.params().get(jwtUrlParameter);
+        if (jwtUrlParameter != null) {
+            // Consume the configured parameter even when the header takes precedence.
+            String urlToken = request.param(jwtUrlParameter);
+            if (jwtToken == null || jwtToken.isEmpty()) {
+                jwtToken = urlToken;
+            }
         }
 
         if (jwtToken == null || jwtToken.length() == 0) {
