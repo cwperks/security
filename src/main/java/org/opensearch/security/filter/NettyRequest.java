@@ -25,23 +25,22 @@ import javax.net.ssl.SSLEngine;
 import com.google.common.base.Supplier;
 import com.google.common.base.Suppliers;
 
-import org.opensearch.http.netty4.Netty4HttpChannel;
+import org.opensearch.http.HttpChannel;
 import org.opensearch.rest.RestRequest.Method;
 import org.opensearch.rest.RestUtils;
 
 import io.netty.handler.codec.http.HttpRequest;
-import io.netty.handler.ssl.SslHandler;
 
 /**
  * Wraps the functionality of HttpRequest for use in the security plugin
  */
-public class NettyRequest implements SecurityRequest {
+public final class NettyRequest implements SecurityRequest {
 
-    protected final HttpRequest underlyingRequest;
-    protected final Netty4HttpChannel underlyingChannel;
-    protected final Supplier<CheckedAccessMap> parameters = Suppliers.memoize(() -> new CheckedAccessMap(params(uri())));
+    private final HttpRequest underlyingRequest;
+    private final HttpChannel underlyingChannel;
+    private final Supplier<CheckedAccessMap> parameters = Suppliers.memoize(() -> new CheckedAccessMap(params(uri())));
 
-    NettyRequest(final HttpRequest request, final Netty4HttpChannel channel) {
+    NettyRequest(final HttpRequest request, final HttpChannel channel) {
         this.underlyingRequest = request;
         this.underlyingChannel = channel;
     }
@@ -55,14 +54,7 @@ public class NettyRequest implements SecurityRequest {
 
     @Override
     public SSLEngine getSSLEngine() {
-        // We look for Ssl_handler called `ssl_http` in the outbound pipeline of Netty channel first, and if its not
-        // present we look for it in inbound channel. If its present in neither we return null, else we return the sslHandler.
-        SslHandler sslhandler = (SslHandler) underlyingChannel.getNettyChannel().pipeline().get("ssl_http");
-        if (sslhandler == null && underlyingChannel.inboundPipeline() != null) {
-            sslhandler = (SslHandler) underlyingChannel.inboundPipeline().get("ssl_http");
-        }
-
-        return sslhandler != null ? sslhandler.engine() : null;
+        return SecurityRestUtils.sslEngine(underlyingChannel);
     }
 
     @Override
@@ -97,14 +89,13 @@ public class NettyRequest implements SecurityRequest {
     }
 
     private static Map<String, String> params(String uri) {
-        // Sourced from
-        // https://github.com/opensearch-project/OpenSearch/blob/main/server/src/main/java/org/opensearch/http/AbstractHttpServerTransport.java#L419-L422
         final Map<String, String> params = new HashMap<>();
-        final int index = uri.indexOf(63);
+        final int index = uri.indexOf('?');
         if (index >= 0) {
             try {
                 RestUtils.decodeQueryString(uri, index + 1, params);
-            } catch (IllegalArgumentException var4) {
+            } catch (IllegalArgumentException ignored) {
+                // Leave malformed query strings for REST dispatch to reject.
                 return Collections.emptyMap();
             }
         }
