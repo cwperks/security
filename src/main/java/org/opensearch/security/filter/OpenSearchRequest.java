@@ -19,18 +19,15 @@ import java.util.Optional;
 import java.util.Set;
 import javax.net.ssl.SSLEngine;
 
-import org.opensearch.http.HttpChannel;
 import org.opensearch.rest.RestRequest;
 import org.opensearch.rest.RestRequest.Method;
-
-import io.netty.handler.ssl.SslHandler;
 
 /**
  * Wraps the functionality of RestRequest for use in the security plugin
  */
-public class OpenSearchRequest implements SecurityRequest {
+public final class OpenSearchRequest implements SecurityRequest {
 
-    protected final RestRequest underlyingRequest;
+    private final RestRequest underlyingRequest;
 
     OpenSearchRequest(final RestRequest request) {
         underlyingRequest = request;
@@ -43,15 +40,7 @@ public class OpenSearchRequest implements SecurityRequest {
 
     @Override
     public SSLEngine getSSLEngine() {
-        if (underlyingRequest == null || underlyingRequest.getHttpChannel() == null) {
-            return null;
-        }
-
-        final HttpChannel httpChannel = underlyingRequest.getHttpChannel();
-        return httpChannel.get("ssl_http", SslHandler.class)
-            .map(SslHandler::engine)
-            .or(() -> httpChannel.get("ssl_engine", SSLEngine.class))
-            .orElse(null);
+        return SecurityRestUtils.sslEngine(underlyingRequest == null ? null : underlyingRequest.getHttpChannel());
     }
 
     @Override
