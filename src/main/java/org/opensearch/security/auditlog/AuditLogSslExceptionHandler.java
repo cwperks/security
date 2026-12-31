@@ -30,7 +30,7 @@ import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
 import org.opensearch.OpenSearchException;
-import org.opensearch.security.filter.SecurityRequestChannel;
+import org.opensearch.security.filter.SecurityRequest;
 import org.opensearch.security.ssl.SslExceptionHandler;
 import org.opensearch.tasks.Task;
 import org.opensearch.transport.TransportRequest;
@@ -47,7 +47,7 @@ public class AuditLogSslExceptionHandler implements SslExceptionHandler {
     }
 
     @Override
-    public void logError(Throwable t, SecurityRequestChannel request, int type) {
+    public void logError(Throwable t, SecurityRequest request, int type) {
         switch (type) {
             case 0:
                 auditLog.logSSLException(request, t);

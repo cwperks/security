@@ -29,17 +29,17 @@ public class SecurityRestUtilsTests extends LuceneTestCase {
     @Test
     public void testShouldSkipAuthentication_positive() {
         FullHttpRequest request1 = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.OPTIONS, "/");
-        NettyRequestChannel requestChannel1 = new NettyRequestChannel(request1, mock(Netty4HttpChannel.class));
+        NettyRequest requestChannel1 = new NettyRequest(request1, mock(Netty4HttpChannel.class));
 
         assertTrue(SecurityRestUtils.shouldSkipAuthentication(requestChannel1));
 
         FullHttpRequest request2 = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/_plugins/_security/health");
-        NettyRequestChannel requestChannel2 = new NettyRequestChannel(request2, mock(Netty4HttpChannel.class));
+        NettyRequest requestChannel2 = new NettyRequest(request2, mock(Netty4HttpChannel.class));
 
         assertTrue(SecurityRestUtils.shouldSkipAuthentication(requestChannel2));
 
         FullHttpRequest request3 = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/_plugins/_security/whoami");
-        NettyRequestChannel requestChannel3 = new NettyRequestChannel(request3, mock(Netty4HttpChannel.class));
+        NettyRequest requestChannel3 = new NettyRequest(request3, mock(Netty4HttpChannel.class));
 
         assertTrue(SecurityRestUtils.shouldSkipAuthentication(requestChannel3));
     }
@@ -47,17 +47,17 @@ public class SecurityRestUtilsTests extends LuceneTestCase {
     @Test
     public void testShouldSkipAuthentication_negative() {
         FullHttpRequest request1 = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/");
-        NettyRequestChannel requestChannel1 = new NettyRequestChannel(request1, mock(Netty4HttpChannel.class));
+        NettyRequest requestChannel1 = new NettyRequest(request1, mock(Netty4HttpChannel.class));
 
         assertFalse(SecurityRestUtils.shouldSkipAuthentication(requestChannel1));
 
         FullHttpRequest request2 = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/_cluster/health");
-        NettyRequestChannel requestChannel2 = new NettyRequestChannel(request2, mock(Netty4HttpChannel.class));
+        NettyRequest requestChannel2 = new NettyRequest(request2, mock(Netty4HttpChannel.class));
 
         assertFalse(SecurityRestUtils.shouldSkipAuthentication(requestChannel2));
 
         FullHttpRequest request3 = new DefaultFullHttpRequest(HttpVersion.HTTP_1_1, HttpMethod.GET, "/my-index/_search");
-        NettyRequestChannel requestChannel3 = new NettyRequestChannel(request3, mock(Netty4HttpChannel.class));
+        NettyRequest requestChannel3 = new NettyRequest(request3, mock(Netty4HttpChannel.class));
 
         assertFalse(SecurityRestUtils.shouldSkipAuthentication(requestChannel3));
     }

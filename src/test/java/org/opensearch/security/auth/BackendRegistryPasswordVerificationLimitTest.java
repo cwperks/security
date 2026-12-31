@@ -47,7 +47,7 @@ import org.opensearch.security.auth.limiting.AddressBasedRateLimiter;
 import org.opensearch.security.auth.limiting.UserNameBasedRateLimiter;
 import org.opensearch.security.configuration.AdminDNs;
 import org.opensearch.security.configuration.ClusterInfoHolder;
-import org.opensearch.security.filter.SecurityRequestChannel;
+import org.opensearch.security.filter.SecurityRequest;
 import org.opensearch.security.filter.SecurityResponse;
 import org.opensearch.security.hasher.PasswordHasher;
 import org.opensearch.security.http.XFFResolver;
@@ -183,10 +183,10 @@ public class BackendRegistryPasswordVerificationLimitTest {
         useLenientIpLimiter();
 
         holdPermit("holder");
-        TestRequestChannel other = new TestRequestChannel("other", "secret");
+        TestRequest other = new TestRequest("other", "secret");
         assertTrue("no limit while throttling is off: " + other.status(), login(other));
-        assertFalse(login(new TestRequestChannel("tenant1", "wrong")));
-        assertFalse(login(new TestRequestChannel("tenant1", "wrong")));
+        assertFalse(login(new TestRequest("tenant1", "wrong")));
+        assertFalse(login(new TestRequest("tenant1", "wrong")));
 
         assertEquals("a repeated wrong password is checked again", 2, checksOf("tenant1"));
     }
@@ -197,10 +197,10 @@ public class BackendRegistryPasswordVerificationLimitTest {
         clusterSettings.applySettings(Settings.builder().put(THROTTLING_ON).put(limit(1)).build());
 
         holdPermit("holder");
-        TestRequestChannel throttled = new TestRequestChannel("other", "secret");
+        TestRequest throttled = new TestRequest("other", "secret");
         assertFalse(login(throttled));
         clusterSettings.applySettings(limit(1));
-        boolean authenticated = login(new TestRequestChannel("other", "secret"));
+        boolean authenticated = login(new TestRequest("other", "secret"));
 
         assertEquals(429, throttled.status());
         assertTrue("turning throttling off lifts the limit for new logins", authenticated);
@@ -213,13 +213,13 @@ public class BackendRegistryPasswordVerificationLimitTest {
         clusterSettings.applySettings(limit(1));
 
         holdPermit("holder");
-        TestRequestChannel request = new TestRequestChannel("other", "secret");
+        TestRequest request = new TestRequest("other", "secret");
         assertFalse(login(request));
 
         assertFalse("a capacity rejection must not block the client address", ipBlocked());
         assertEquals(429, request.status());
-        assertEquals(List.of("1"), request.queued.getHeaders().get("Retry-After"));
-        assertEquals(BODY, request.queued.getBody());
+        assertEquals(List.of("1"), request.response.getHeaders().get("Retry-After"));
+        assertEquals(BODY, request.response.getBody());
         verify(backendListener, never()).onAuthFailure(any(), any(), any());
         verify(auditLog, never()).logFailedLogin(any(), anyBoolean(), any(), any());
         assertEquals(0, checksOf("other"));
@@ -239,11 +239,11 @@ public class BackendRegistryPasswordVerificationLimitTest {
         );
         registry.onDynamicConfigModelChanged(dcm);
 
-        TestRequestChannel request = new TestRequestChannel("tenant1", "secret");
+        TestRequest request = new TestRequest("tenant1", "secret");
         assertFalse(login(request));
 
         assertEquals(429, request.status());
-        assertEquals(List.of("1"), request.queued.getHeaders().get("Retry-After"));
+        assertEquals(List.of("1"), request.response.getHeaders().get("Retry-After"));
         assertFalse(ipBlocked());
         verify(listener, never()).onAuthFailure(any(), any(), any());
     }
@@ -264,11 +264,11 @@ public class BackendRegistryPasswordVerificationLimitTest {
         });
         configure(registry, Set.of(authorizer));
 
-        Thread slow = new Thread(() -> login(new TestRequestChannel("slow", "secret")));
+        Thread slow = new Thread(() -> login(new TestRequest("slow", "secret")));
         slow.start();
         threads.add(slow);
         assertTrue("slow login did not reach role resolution", inAuthz.await(10, TimeUnit.SECONDS));
-        boolean authenticated = login(new TestRequestChannel("other", "secret"));
+        boolean authenticated = login(new TestRequest("other", "secret"));
 
         assertTrue("a login resolving roles must not hold the only permit", authenticated);
     }
@@ -278,8 +278,8 @@ public class BackendRegistryPasswordVerificationLimitTest {
         clusterSettings.applySettings(limit(1));
 
         holdPermit("holder");
-        TestRequestChannel unknown = new TestRequestChannel("ghost", "secret");
-        TestRequestChannel known = new TestRequestChannel("tenant1", "secret");
+        TestRequest unknown = new TestRequest("ghost", "secret");
+        TestRequest known = new TestRequest("tenant1", "secret");
         assertFalse(login(unknown));
         assertFalse(login(known));
 
@@ -296,11 +296,11 @@ public class BackendRegistryPasswordVerificationLimitTest {
         configureWithSecondDomain(new AuthDomain(second, basicAuthenticator(), false, 1), secondListener);
 
         holdPermit("holder");
-        TestRequestChannel request = new TestRequestChannel("other", "secret");
+        TestRequest request = new TestRequest("other", "secret");
         boolean authenticated = login(request);
 
         assertTrue("the second domain authenticates the request, got " + request.status(), authenticated);
-        assertNull("no response is sent: the request goes on", request.queued);
+        assertNull("no response is sent: the request goes on", request.response);
         assertEquals("the internal check did not run", 0, checksOf("other"));
         verify(second).authenticate(any());
         verify(backendListener, never()).onAuthFailure(any(), any(), any());
@@ -321,12 +321,12 @@ public class BackendRegistryPasswordVerificationLimitTest {
         configureWithSecondDomain(new AuthDomain(second, challenging, true, 1), secondListener);
 
         holdPermit("holder");
-        TestRequestChannel request = new TestRequestChannel("other", "secret");
+        TestRequest request = new TestRequest("other", "secret");
         assertFalse(login(request));
 
         assertEquals(429, request.status());
-        assertEquals(List.of("1"), request.queued.getHeaders().get("Retry-After"));
-        assertEquals(BODY, request.queued.getBody());
+        assertEquals(List.of("1"), request.response.getHeaders().get("Retry-After"));
+        assertEquals(BODY, request.response.getBody());
         verify(second).authenticate(any());
         verify(challenging, never()).reRequestAuthentication(any(), any());
         verify(backendListener, never()).onAuthFailure(any(), any(), any());
@@ -353,7 +353,7 @@ public class BackendRegistryPasswordVerificationLimitTest {
         );
 
         holdPermit("holder");
-        TestRequestChannel request = new TestRequestChannel("other", "secret");
+        TestRequest request = new TestRequest("other", "secret");
         assertFalse(login(request));
 
         // Only the throttled domain is left out, whatever its place in the chain.
@@ -388,7 +388,7 @@ public class BackendRegistryPasswordVerificationLimitTest {
         holdPermit("holder");
         List<Integer> statuses = new ArrayList<>();
         for (int i = 0; i < 3; i++) {
-            TestRequestChannel request = new TestRequestChannel("other", "wrong");
+            TestRequest request = new TestRequest("other", "wrong");
             assertFalse(login(request));
             statuses.add(request.status());
         }
@@ -416,7 +416,7 @@ public class BackendRegistryPasswordVerificationLimitTest {
         configure(registry, new AuthDomain(second, incomplete, false, 1));
 
         holdPermit("holder");
-        TestRequestChannel request = new TestRequestChannel("other", "secret");
+        TestRequest request = new TestRequest("other", "secret");
         assertFalse(login(request));
 
         assertEquals(429, request.status());
@@ -436,7 +436,7 @@ public class BackendRegistryPasswordVerificationLimitTest {
         configure(registry, new AuthDomain(mock(AuthenticationBackend.class), rejecting, false, 1));
 
         holdPermit("holder");
-        TestRequestChannel request = new TestRequestChannel("other", "secret");
+        TestRequest request = new TestRequest("other", "secret");
         assertFalse(login(request));
 
         // An explicit rejection is not a challenge: it fails the request as it would had the internal check run and failed.
@@ -457,7 +457,7 @@ public class BackendRegistryPasswordVerificationLimitTest {
         clusterSettings.applySettings(limit(1));
 
         holdPermit("holder");
-        TestRequestChannel request = new TestRequestChannel("other", "secret");
+        TestRequest request = new TestRequest("other", "secret");
         assertFalse(login(request));
 
         assertEquals(429, request.status());
@@ -473,8 +473,8 @@ public class BackendRegistryPasswordVerificationLimitTest {
     public void unknownUserAndWrongPasswordAreHandledAlike() throws Exception {
         useLenientIpLimiter();
 
-        TestRequestChannel unknown = new TestRequestChannel("ghost", "secret");
-        TestRequestChannel wrong = new TestRequestChannel("tenant1", "wrong");
+        TestRequest unknown = new TestRequest("ghost", "secret");
+        TestRequest wrong = new TestRequest("tenant1", "wrong");
         assertFalse(login(unknown));
         assertFalse(login(wrong));
 
@@ -491,8 +491,8 @@ public class BackendRegistryPasswordVerificationLimitTest {
     public void repeatedWrongPasswordIsAnsweredFromTheCacheAndStillCounted() throws Exception {
         useLenientIpLimiter();
 
-        assertFalse(login(new TestRequestChannel("tenant1", "wrong")));
-        assertFalse(login(new TestRequestChannel("tenant1", "wrong")));
+        assertFalse(login(new TestRequest("tenant1", "wrong")));
+        assertFalse(login(new TestRequest("tenant1", "wrong")));
 
         assertEquals(1, checksOf("tenant1"));
         verify(backendListener, times(2)).onAuthFailure(any(), argThatUser("tenant1"), any());
@@ -502,7 +502,7 @@ public class BackendRegistryPasswordVerificationLimitTest {
     public void cachedCredentialKeyHoldsNoPassword() throws Exception {
         useLenientIpLimiter();
 
-        assertFalse(login(new TestRequestChannel("tenant1", "wrong")));
+        assertFalse(login(new TestRequest("tenant1", "wrong")));
 
         ArgumentCaptor<AuthenticationContext> context = ArgumentCaptor.forClass(AuthenticationContext.class);
         verify(backend).authenticate(context.capture());
@@ -516,13 +516,13 @@ public class BackendRegistryPasswordVerificationLimitTest {
     @Test
     public void userCacheFlushForgetsOnlyThatUsersFailedChecks() throws Exception {
         useLenientIpLimiter();
-        assertFalse(login(new TestRequestChannel("tenant1", "wrong")));
-        assertFalse(login(new TestRequestChannel("other", "wrong")));
+        assertFalse(login(new TestRequest("tenant1", "wrong")));
+        assertFalse(login(new TestRequest("other", "wrong")));
 
         registry.invalidateUserCache(new String[] { "tenant1" });
 
-        assertFalse(login(new TestRequestChannel("tenant1", "wrong")));
-        assertFalse(login(new TestRequestChannel("other", "wrong")));
+        assertFalse(login(new TestRequest("tenant1", "wrong")));
+        assertFalse(login(new TestRequest("other", "wrong")));
         assertEquals("the flushed user's wrong password is checked again", 2, checksOf("tenant1"));
         assertEquals("the failed check of another user is still remembered", 1, checksOf("other"));
     }
@@ -533,7 +533,7 @@ public class BackendRegistryPasswordVerificationLimitTest {
         // A wrong-password check of tenant1 is blocked inside the hash check ...
         CountDownLatch entered = new CountDownLatch(1);
         blockedHashes.put("tenant1:secret", entered);
-        TestRequestChannel inFlightRequest = new TestRequestChannel("tenant1", "wrong");
+        TestRequest inFlightRequest = new TestRequest("tenant1", "wrong");
         Thread inFlight = new Thread(() -> login(inFlightRequest));
         inFlight.start();
         threads.add(inFlight);
@@ -548,7 +548,7 @@ public class BackendRegistryPasswordVerificationLimitTest {
         assertEquals(401, inFlightRequest.status());
 
         // Its failure must not be remembered: the same wrong password is checked again.
-        assertFalse(login(new TestRequestChannel("tenant1", "wrong")));
+        assertFalse(login(new TestRequest("tenant1", "wrong")));
         assertEquals(2, checksOf("tenant1"));
     }
 
@@ -647,7 +647,7 @@ public class BackendRegistryPasswordVerificationLimitTest {
         HTTPAuthenticator authenticator = mock(HTTPAuthenticator.class);
         when(authenticator.getType()).thenReturn("basic");
         when(authenticator.extractCredentials(any(), any())).thenAnswer(invocation -> {
-            TestRequestChannel request = invocation.getArgument(0);
+            TestRequest request = invocation.getArgument(0);
             return new AuthCredentials(request.user, request.password.getBytes(StandardCharsets.UTF_8)).markComplete();
         });
         return authenticator;
@@ -657,16 +657,17 @@ public class BackendRegistryPasswordVerificationLimitTest {
     private void holdPermit(String user) throws Exception {
         CountDownLatch entered = new CountDownLatch(1);
         blockedHashes.put(user + ":secret", entered);
-        Thread t = new Thread(() -> login(new TestRequestChannel(user, "secret")));
+        Thread t = new Thread(() -> login(new TestRequest(user, "secret")));
         t.start();
         threads.add(t);
         assertTrue(user + " login did not reach the password check", entered.await(10, TimeUnit.SECONDS));
     }
 
     /** One login in a fresh thread context, as each REST request gets. */
-    private boolean login(TestRequestChannel request) {
+    private boolean login(TestRequest request) {
         try (ThreadContext.StoredContext ignored = threadContext.stashContext()) {
-            return registry.authenticate(request);
+            request.response = registry.authenticate(request).orElse(null);
+            return request.response == null;
         }
     }
 
@@ -678,20 +679,20 @@ public class BackendRegistryPasswordVerificationLimitTest {
         return ipRateLimiter.isBlocked(InetAddress.getByName(CLIENT_IP));
     }
 
-    private static final class TestRequestChannel implements SecurityRequestChannel {
+    private static final class TestRequest implements SecurityRequest {
 
         private final InetSocketAddress remoteAddress = new InetSocketAddress(CLIENT_IP, 43210);
         private final String user;
         private final String password;
-        private SecurityResponse queued;
+        private SecurityResponse response;
 
-        private TestRequestChannel(String user, String password) {
+        private TestRequest(String user, String password) {
             this.user = user;
             this.password = password;
         }
 
         int status() {
-            return queued == null ? -1 : queued.getStatus();
+            return response == null ? -1 : response.getStatus();
         }
 
         @Override
@@ -734,17 +735,5 @@ public class BackendRegistryPasswordVerificationLimitTest {
             return Collections.emptySet();
         }
 
-        @Override
-        public void queueForSending(SecurityResponse response) {
-            if (queued != null) {
-                throw new UnsupportedOperationException("Another response was already queued");
-            }
-            this.queued = response;
-        }
-
-        @Override
-        public Optional<SecurityResponse> getQueuedResponse() {
-            return Optional.ofNullable(queued);
-        }
     }
 }
