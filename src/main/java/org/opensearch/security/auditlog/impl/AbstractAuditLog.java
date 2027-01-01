@@ -1291,12 +1291,7 @@ public abstract class AbstractAuditLog implements AuditLog {
     }
 
     private String getTenant() {
-        User user = threadPool.getThreadContext().getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER);
-        if (user == null && threadPool.getThreadContext().getHeader(ConfigConstants.OPENDISTRO_SECURITY_USER_HEADER) != null) {
-            user = this.userFactory.fromSerializedBase64(
-                threadPool.getThreadContext().getHeader(ConfigConstants.OPENDISTRO_SECURITY_USER_HEADER)
-            );
-        }
+        User user = resolveUser();
         return user == null ? null : user.getRequestedTenant();
     }
 
