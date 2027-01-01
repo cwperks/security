@@ -1121,22 +1121,7 @@ public abstract class AbstractAuditLog implements AuditLog {
         TransportRequest request,
         Task task
     ) {
-        if (!checkTransportFilter(AuditCategory.RESOURCE_ACCESS_GRANTED, action, getUser(), request)) {
-            return;
-        }
-
-        AuditMessage msg = new AuditMessage(AuditCategory.RESOURCE_ACCESS_GRANTED, clusterService, getOrigin(), Origin.TRANSPORT);
-        msg.addEffectiveUser(getUser());
-        msg.addRemoteAddress(getRemoteAddress());
-        msg.addAction(action);
-        msg.addResourceId(resourceId);
-        msg.addResourceType(resourceType);
-        msg.addResourceIndex(resourceIndex);
-        msg.addResourceAccessResult("granted");
-        if (task != null) {
-            msg.addTaskId(task.getId());
-        }
-        save(msg);
+        logResourceAccess(AuditCategory.RESOURCE_ACCESS_GRANTED, action, resourceId, resourceType, resourceIndex, request, task);
     }
 
     @Override
@@ -1148,18 +1133,31 @@ public abstract class AbstractAuditLog implements AuditLog {
         TransportRequest request,
         Task task
     ) {
-        if (!checkTransportFilter(AuditCategory.RESOURCE_ACCESS_DENIED, action, getUser(), request)) {
+        logResourceAccess(AuditCategory.RESOURCE_ACCESS_DENIED, action, resourceId, resourceType, resourceIndex, request, task);
+    }
+
+    private void logResourceAccess(
+        AuditCategory category,
+        String action,
+        String resourceId,
+        String resourceType,
+        String resourceIndex,
+        TransportRequest request,
+        Task task
+    ) {
+        final String effectiveUser = getUser();
+        if (!checkTransportFilter(category, action, effectiveUser, request)) {
             return;
         }
 
-        AuditMessage msg = new AuditMessage(AuditCategory.RESOURCE_ACCESS_DENIED, clusterService, getOrigin(), Origin.TRANSPORT);
-        msg.addEffectiveUser(getUser());
+        AuditMessage msg = new AuditMessage(category, clusterService, getOrigin(), Origin.TRANSPORT);
+        msg.addEffectiveUser(effectiveUser);
         msg.addRemoteAddress(getRemoteAddress());
         msg.addAction(action);
         msg.addResourceId(resourceId);
         msg.addResourceType(resourceType);
         msg.addResourceIndex(resourceIndex);
-        msg.addResourceAccessResult("denied");
+        msg.addResourceAccessResult(category == AuditCategory.RESOURCE_ACCESS_GRANTED ? "granted" : "denied");
         if (task != null) {
             msg.addTaskId(task.getId());
         }
