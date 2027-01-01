@@ -267,7 +267,6 @@ import org.opensearch.security.transport.RemoteClusterIdentityPolicy;
 import org.opensearch.security.transport.SecurityInterceptor;
 import org.opensearch.security.user.User;
 import org.opensearch.security.user.UserFactory;
-import org.opensearch.security.user.UserService;
 import org.opensearch.tasks.Task;
 import org.opensearch.telemetry.tracing.Tracer;
 import org.opensearch.threadpool.ThreadPool;
@@ -332,7 +331,6 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
     private volatile PrivilegesConfiguration privilegesConfiguration;
     private volatile ReadAccessPolicyProvider readAccessPolicyProvider;
     private volatile RoleMapper roleMapper;
-    private volatile UserService userService;
     private volatile RestLayerPrivilegesEvaluator restLayerEvaluator;
     private volatile ConfigurationRepository cr;
     private volatile ApiTokenRepository apiTokenRepository;
@@ -1082,7 +1080,6 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
                         threadPool,
                         Objects.requireNonNull(auditLog),
                         sslSettingsManager,
-                        Objects.requireNonNull(userService),
                         sslCertReloadEnabled,
                         passwordHasher,
                         rsIndexHandler,
@@ -1695,8 +1692,6 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
 
         this.passwordHasher = PasswordHasherFactory.createPasswordHasher(settings);
 
-        userService = new UserService(cs, cr, passwordHasher, settings, localClient);
-
         final XFFResolver xffResolver = new XFFResolver(threadPool);
         final PasswordVerificationThrottle passwordVerificationThrottle = new PasswordVerificationThrottle(settings);
         passwordVerificationThrottle.registerClusterSettingsChangeListener(clusterService.getClusterSettings());
@@ -1884,7 +1879,6 @@ public final class OpenSearchSecurityPlugin extends OpenSearchSecuritySSLPlugin
         components.add(restLayerEvaluator);
         components.add(si);
         components.add(dcf);
-        components.add(userService);
         components.add(passwordHasher);
         components.add(apiTokenRepository);
         components.add(rolePermissionValidator);

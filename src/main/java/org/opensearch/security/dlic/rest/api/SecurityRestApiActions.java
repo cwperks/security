@@ -36,7 +36,6 @@ import org.opensearch.security.resources.api.migrate.MigrateResourceSharingInfoA
 import org.opensearch.security.ssl.SslSettingsManager;
 import org.opensearch.security.ssl.transport.PrincipalExtractor;
 import org.opensearch.security.support.SecuritySettings;
-import org.opensearch.security.user.UserService;
 import org.opensearch.threadpool.ThreadPool;
 import org.opensearch.transport.client.Client;
 
@@ -56,7 +55,6 @@ public class SecurityRestApiActions {
         final ThreadPool threadPool,
         final AuditLog auditLog,
         final SslSettingsManager sslSettingsManager,
-        final UserService userService,
         final boolean certificatesReloadEnabled,
         final PasswordHasher passwordHasher,
         final ResourceSharingIndexHandler resourceSharingIndexHandler,
@@ -86,7 +84,7 @@ public class SecurityRestApiActions {
             .addSettingsUpdateConsumer(SecuritySettings.RESTAPI_MAX_STRING_LENGTH, securityApiDependencies::updateRestApiMaxStringLength);
         List<RestHandler> handler = new ArrayList<>(
             List.of(
-                new InternalUsersApiAction(clusterService, threadPool, userService, securityApiDependencies, passwordHasher),
+                new InternalUsersApiAction(clusterService, threadPool, securityApiDependencies, passwordHasher),
                 new RolesMappingApiAction(clusterService, threadPool, securityApiDependencies),
                 new RolesApiAction(clusterService, threadPool, securityApiDependencies, permissionValidator),
                 new PermissionsApiAction(clusterService, threadPool, securityApiDependencies, registeredActions),

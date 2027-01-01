@@ -13,23 +13,34 @@ package org.opensearch.security.dlic.rest.api;
 
 import java.io.IOException;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 
 import org.junit.Before;
 import org.junit.Test;
 
-import org.opensearch.common.settings.Settings;
+import org.opensearch.action.index.IndexRequest;
+import org.opensearch.action.index.IndexResponse;
+import org.opensearch.common.xcontent.XContentFactory;
+import org.opensearch.core.action.ActionListener;
+import org.opensearch.core.common.bytes.BytesArray;
+import org.opensearch.core.index.shard.ShardId;
 import org.opensearch.core.rest.RestStatus;
+import org.opensearch.index.engine.VersionConflictEngineException;
+import org.opensearch.rest.RestChannel;
+import org.opensearch.rest.RestRequest;
 import org.opensearch.security.DefaultObjectMapper;
 import org.opensearch.security.configuration.ConfigurationMap;
 import org.opensearch.security.dlic.rest.validation.ValidationResult;
-import org.opensearch.security.hasher.PasswordHasherFactory;
 import org.opensearch.security.securityconf.impl.CType;
 import org.opensearch.security.securityconf.impl.SecurityDynamicConfiguration;
 import org.opensearch.security.securityconf.impl.v7.InternalUserV7;
 import org.opensearch.security.securityconf.impl.v7.RoleV7;
-import org.opensearch.security.user.UserService;
+import org.opensearch.security.util.FakeRestRequest;
+import org.opensearch.transport.client.Client;
 
-import org.mockito.Mock;
+import org.mockito.ArgumentCaptor;
+import org.mockito.Captor;
 import org.mockito.Mockito;
 
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -43,11 +54,8 @@ import static org.mockito.Mockito.when;
 
 public class InternalUsersApiActionValidationTest extends AbstractApiActionValidationTest {
 
-    @Mock
-    UserService userService;
-
-    @Mock
-    SecurityDynamicConfiguration<?> configuration;
+    @Captor
+    ArgumentCaptor<ActionListener<IndexResponse>> indexListener;
 
     @Before
     public void setupRolesAndMappings() throws IOException {
@@ -83,10 +91,59 @@ public class InternalUsersApiActionValidationTest extends AbstractApiActionValid
     }
 
     @Test
+    public void putUsesTheVersionValidatedEvenIfAnotherWriteCommits() throws Exception {
+        // Model a concurrent update without relying on scheduling. Any subsequent read sees the newer document.
+        var validated = SecurityDynamicConfiguration.fromJson("""
+            {"_meta":{"type":"internalusers","config_version":2},"alice":{"hash":"original"}}
+            """, CType.INTERNALUSERS, 2, 10, 3);
+        var concurrent = SecurityDynamicConfiguration.fromJson("""
+            {"_meta":{"type":"internalusers","config_version":2},"alice":{"hash":"changed"}}
+            """, CType.INTERNALUSERS, 2, 11, 4);
+        when(
+            configurationRepository.getConfigurationsFromIndex(
+                Mockito.argThat(types -> types != null && types.contains(CType.INTERNALUSERS)),
+                Mockito.eq(false)
+            )
+        ).thenReturn(ConfigurationMap.of(validated), ConfigurationMap.of(concurrent));
+
+        var request = FakeRestRequest.builder()
+            .withMethod(RestRequest.Method.PUT)
+            .withParams(Map.of("name", "alice"))
+            .withContent(new BytesArray("{\"description\":\"updated\"}"))
+            .build();
+        var client = Mockito.mock(Client.class);
+        var channel = Mockito.mock(RestChannel.class);
+        when(channel.newBuilder()).thenAnswer(ignored -> XContentFactory.jsonBuilder());
+        createInternalUsersApiAction().requestHandlersBuilder.build().get(RestRequest.Method.PUT).handle(channel, request, client);
+
+        var write = ArgumentCaptor.forClass(IndexRequest.class);
+        Mockito.verify(client).index(write.capture(), indexListener.capture());
+        var index = write.getValue();
+        assertThat(index.ifSeqNo(), is(validated.getSeqNo()));
+        assertThat(index.ifPrimaryTerm(), is(validated.getPrimaryTerm()));
+        Mockito.verify(configurationRepository)
+            .getConfigurationsFromIndex(Mockito.argThat(types -> types.contains(CType.INTERNALUSERS)), Mockito.eq(false));
+
+        // Deliver the conflict from the simulated index through the actual PUT response listener.
+        indexListener.getValue()
+            .onFailure(
+                new VersionConflictEngineException(
+                    new ShardId(index.index(), "_na_", 0),
+                    index.id(),
+                    index.ifSeqNo(),
+                    index.ifPrimaryTerm(),
+                    concurrent.getSeqNo(),
+                    concurrent.getPrimaryTerm()
+                )
+            );
+        Mockito.verify(channel).sendResponse(Mockito.argThat(response -> response.status() == RestStatus.CONFLICT));
+    }
+
+    @Test
     public void replacePasswordWithHash() throws Exception {
         final var internalUsersApiActionEndpointValidator = createInternalUsersApiAction().createEndpointValidator();
         final var securityConfiguration = SecurityConfiguration.of(
-            objectMapper.createObjectNode().put("password", "aaaaaa"),
+            objectMapper.createObjectNode().put("password", "aaaaaa").put("hash", "supplied"),
             "some_user",
             configuration
         );
@@ -98,19 +155,34 @@ public class InternalUsersApiActionValidationTest extends AbstractApiActionValid
     }
 
     @Test
+    public void restrictedFromUsername() {
+        final var restricted = Optional.of("The account name must not contain ':', '*' or '?', and must not start and end with '/'.");
+        assertThat(InternalUsersApiAction.restrictedFromUsername("aaaa"), is(Optional.empty()));
+        // ':' and the names that are patterns in a role mapping "users" entry: wildcards, and a name enclosed in '/' (a regular
+        // expression). A lone "/" is included because it fails to compile as a regular expression. Encoded forms are decoded first.
+        for (final String name : List.of("aaaa:bbb", "aaaa*", "aa?aa", "/aaaa/", "/a.b+/", "//", "/", "aaaa%2A", "aaaa%3Abbb")) {
+            assertThat(InternalUsersApiAction.restrictedFromUsername(name), is(restricted));
+        }
+        // A '/' that does not both start and end the name, and regex characters without the enclosing slashes, are ordinary.
+        for (final String name : List.of("a/b", "/aaaa", "aaaa/", "a.b+c")) {
+            assertThat(InternalUsersApiAction.restrictedFromUsername(name), is(Optional.empty()));
+        }
+    }
+
+    @Test
     public void validateAndUpdatePassword() throws Exception {
         final var internalUsersApiAction = createInternalUsersApiAction();
 
-        var result = internalUsersApiAction.validateAndUpdatePassword(
-            SecurityConfiguration.of(objectMapper.createObjectNode().set("hash", objectMapper.nullNode()), "aaaa", configuration)
-        );
+        var result = internalUsersApiAction.createEndpointValidator()
+            .onConfigChange(
+                SecurityConfiguration.of(objectMapper.createObjectNode().set("hash", objectMapper.nullNode()), "aaaa", configuration)
+            );
         assertTrue(result.isValid());
 
         when(configuration.exists("aaaa")).thenReturn(true);
         Mockito.<Object>when(configuration.getCEntry("aaaa")).thenReturn(new InternalUserV7());
-        result = internalUsersApiAction.validateAndUpdatePassword(
-            SecurityConfiguration.of(objectMapper.createObjectNode(), "aaaa", configuration)
-        );
+        result = internalUsersApiAction.createEndpointValidator()
+            .onConfigChange(SecurityConfiguration.of(objectMapper.createObjectNode(), "aaaa", configuration));
         assertFalse(result.isValid());
         assertThat(result.status(), is(RestStatus.INTERNAL_SERVER_ERROR));
     }
@@ -160,15 +232,6 @@ public class InternalUsersApiActionValidationTest extends AbstractApiActionValid
     }
 
     private InternalUsersApiAction createInternalUsersApiAction() {
-        return new InternalUsersApiAction(
-            clusterService,
-            threadPool,
-            userService,
-            securityApiDependencies,
-            PasswordHasherFactory.createPasswordHasher(
-                Settings.builder().put(PasswordHasherFactory.ALGORITHM.getKey(), PasswordHasherFactory.BCRYPT).build()
-            )
-        );
+        return new InternalUsersApiAction(clusterService, threadPool, securityApiDependencies, passwordHasher);
     }
-
 }

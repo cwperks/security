@@ -12,8 +12,11 @@
 package org.opensearch.security.dlic.rest.api;
 
 import java.io.IOException;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
@@ -34,8 +37,7 @@ import org.opensearch.security.hasher.PasswordHasher;
 import org.opensearch.security.securityconf.Hashed;
 import org.opensearch.security.securityconf.impl.CType;
 import org.opensearch.security.support.SecurityJsonNode;
-import org.opensearch.security.user.UserService;
-import org.opensearch.security.user.UserServiceException;
+import org.opensearch.security.support.WildcardMatcher;
 import org.opensearch.threadpool.ThreadPool;
 
 import tools.jackson.databind.node.ObjectNode;
@@ -47,6 +49,9 @@ import static org.opensearch.security.dlic.rest.support.Utils.addLegacyRoutesPre
 import static org.opensearch.security.dlic.rest.support.Utils.addRoutesPrefix;
 
 public class InternalUsersApiAction extends AbstractApiAction {
+
+    private static final String RESTRICTED_CHARACTER_USE_MESSAGE =
+        "The account name must not contain ':', '*' or '?', and must not start and end with '/'.";
 
     private final PasswordHasher passwordHasher;
 
@@ -88,18 +93,14 @@ public class InternalUsersApiAction extends AbstractApiAction {
         )
     );
 
-    UserService userService;
-
     @Inject
     public InternalUsersApiAction(
         final ClusterService clusterService,
         final ThreadPool threadPool,
-        final UserService userService,
         final SecurityApiDependencies securityApiDependencies,
         final PasswordHasher passwordHasher
     ) {
         super(Endpoint.INTERNALUSERS, clusterService, threadPool, securityApiDependencies);
-        this.userService = userService;
         this.requestHandlersBuilder.configureRequestHandlers(this::internalUsersApiRequestHandlers);
         this.passwordHasher = passwordHasher;
     }
@@ -132,8 +133,7 @@ public class InternalUsersApiAction extends AbstractApiAction {
                     .map(username -> loadConfigurationWithEntityContent(username, request))
                     .map(endpointValidator::isAllowedToChangeImmutableEntity)
                     .map(this::validateSecurityRoles)
-                    .map(securityConfiguration -> createOrUpdateAccount(request, securityConfiguration))
-                    .map(this::validateAndUpdatePassword)
+                    .map(sc -> preparePut(request, sc))
                     .map(this::addEntityToConfig)
             );
     }
@@ -163,50 +163,59 @@ public class InternalUsersApiAction extends AbstractApiAction {
         );
     }
 
-    ValidationResult<SecurityConfiguration> createOrUpdateAccount(
-        final RestRequest request,
-        final SecurityConfiguration securityConfiguration
-    ) throws IOException {
-        try {
-            final var username = securityConfiguration.entityName();
-            final var content = (ObjectNode) securityConfiguration.requestContent();
-            if (request.hasParam("attributes")) {
-                content.put("attributes", request.param("attributes"));
-            }
-            if (request.hasParam("enabled")) {
-                content.put("enabled", request.param("enabled"));
-            }
-            content.put("name", username);
-            // FIXME add better solution for account and internal users
-            final var updateConfiguration = userService.createOrUpdateAccount(content);
-            // remove extra user in case we deal with the new one. not nice better to redesign account users.
-            if (!securityConfiguration.entityExists()) updateConfiguration.remove(securityConfiguration.entityName());
-            return ValidationResult.success(SecurityConfiguration.of(content, username, updateConfiguration));
-        } catch (UserServiceException ex) {
-            return ValidationResult.error(RestStatus.BAD_REQUEST, badRequestMessage(ex.getMessage()));
+    static Optional<String> restrictedFromUsername(final String accountName) {
+        final var decodedName = URLDecoder.decode(accountName, StandardCharsets.UTF_8);
+        // Role mapping "users" entries are WildcardMatcher patterns: a name that is not an exact pattern would match other users.
+        if (RESTRICTED_FROM_USERNAME.stream().anyMatch(decodedName::contains) || !WildcardMatcher.isExactPattern(decodedName)) {
+            return Optional.of(RESTRICTED_CHARACTER_USE_MESSAGE);
         }
+        return Optional.empty();
     }
 
-    ValidationResult<SecurityConfiguration> validateAndUpdatePassword(final SecurityConfiguration securityConfiguration) {
-        // when updating an existing user password hash can be blank, which means no changes
-        // for existing users, hash is optional
-        final var username = securityConfiguration.entityName();
-        final var contentAsNode = (ObjectNode) securityConfiguration.requestContent();
-        final var securityJsonNode = new SecurityJsonNode(contentAsNode);
-        if (securityConfiguration.entityExists() && securityJsonNode.get("hash").asString() == null) {
-            final String hash = ((Hashed) securityConfiguration.configuration().getCEntry(username)).getHash();
-            if (Strings.isNullOrEmpty(hash)) {
+    // PUT validates role references before password processing. PATCH validates them after applying the patch.
+    private ValidationResult<SecurityConfiguration> preparePut(RestRequest request, SecurityConfiguration sc) {
+        final var content = (ObjectNode) sc.requestContent();
+        if (request.hasParam("attributes")) {
+            content.put("attributes", request.param("attributes"));
+        }
+        if (request.hasParam("enabled")) {
+            content.put("enabled", request.param("enabled"));
+        }
+        return prepareUser(sc, Method.PUT);
+    }
+
+    private ValidationResult<SecurityConfiguration> prepareUser(SecurityConfiguration sc, Method method) {
+        final var username = sc.entityName();
+        final var restriction = restrictedFromUsername(username);
+        if (restriction.isPresent()) {
+            return ValidationResult.error(RestStatus.BAD_REQUEST, badRequestMessage(restriction.get()));
+        }
+
+        final var content = (ObjectNode) sc.requestContent();
+        // A validated password takes precedence over a supplied hash.
+        if (content.has("password")) {
+            final var password = content.remove("password").asText();
+            content.put("hash", passwordHasher.hash(password.toCharArray()));
+        }
+        if (content.hasNonNull("hash") == false) {
+            if (sc.entityExists()) {
+                final var hash = ((Hashed) sc.configuration().getCEntry(username)).getHash();
+                if (Strings.isNullOrEmpty(hash)) {
+                    final var status = method == Method.PUT ? RestStatus.BAD_REQUEST : RestStatus.INTERNAL_SERVER_ERROR;
+                    return ValidationResult.error(
+                        status,
+                        payload(status, "Existing user " + username + " has no password, and no new password or hash was specified.")
+                    );
+                }
+                content.put("hash", hash);
+            } else if (method == Method.PUT) {
                 return ValidationResult.error(
-                    RestStatus.INTERNAL_SERVER_ERROR,
-                    payload(
-                        RestStatus.INTERNAL_SERVER_ERROR,
-                        "Existing user " + username + " has no password, and no new password or hash was specified."
-                    )
+                    RestStatus.BAD_REQUEST,
+                    badRequestMessage("Please specify either 'hash' or 'password' when creating a new internal user.")
                 );
             }
-            contentAsNode.put("hash", hash);
         }
-        return ValidationResult.success(securityConfiguration);
+        return ValidationResult.success(sc);
     }
 
     @Override
@@ -224,27 +233,8 @@ public class InternalUsersApiAction extends AbstractApiAction {
 
             @Override
             public ValidationResult<SecurityConfiguration> onConfigChange(SecurityConfiguration securityConfiguration) throws IOException {
-                // this method will be called only for PATCH
-                return EndpointValidator.super.onConfigChange(securityConfiguration).map(this::validateUserName)
-                    .map(this::generateHashForPassword)
-                    .map(InternalUsersApiAction.this::validateAndUpdatePassword)
+                return EndpointValidator.super.onConfigChange(securityConfiguration).map(sc -> prepareUser(sc, Method.PATCH))
                     .map(InternalUsersApiAction.this::validateSecurityRoles);
-            }
-
-            private ValidationResult<SecurityConfiguration> validateUserName(final SecurityConfiguration securityConfiguration) {
-                return UserService.restrictedFromUsername(securityConfiguration.entityName())
-                    .<ValidationResult<SecurityConfiguration>>map(m -> ValidationResult.error(RestStatus.BAD_REQUEST, badRequestMessage(m)))
-                    .orElseGet(() -> ValidationResult.success(securityConfiguration));
-            }
-
-            private ValidationResult<SecurityConfiguration> generateHashForPassword(final SecurityConfiguration securityConfiguration) {
-                final var content = (ObjectNode) securityConfiguration.requestContent();
-                if (content.has("password")) {
-                    final var plainTextPassword = content.get("password").asText();
-                    content.remove("password");
-                    content.put("hash", passwordHasher.hash(plainTextPassword.toCharArray()));
-                }
-                return ValidationResult.success(securityConfiguration);
             }
 
             @Override
