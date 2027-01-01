@@ -11,6 +11,8 @@
 
 package org.opensearch.security.auditlog.impl;
 
+import java.util.List;
+
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
@@ -28,11 +30,15 @@ import org.opensearch.security.auditlog.integration.TestAuditlogImpl;
 import org.opensearch.security.filter.SecurityRequestChannel;
 import org.opensearch.security.support.ConfigConstants;
 import org.opensearch.security.test.AbstractSecurityUnitTest;
+import org.opensearch.security.user.User;
+import org.opensearch.security.user.UserFactory;
 import org.opensearch.transport.TransportRequest;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 public class AuditlogTest {
@@ -59,6 +65,37 @@ public class AuditlogTest {
         TestAuditlogImpl.clear();
         al.logGrantedPrivileges("indices:data/read/search", new ClusterHealthRequest(), null);
         assertThat(TestAuditlogImpl.messages.size(), is(1));
+    }
+
+    @Test
+    public void testTransportAuditResolvesHeaderUserOncePerEvent() throws Exception {
+        Settings settings = Settings.builder()
+            .put("plugins.security.audit.type", TestAuditlogImpl.class.getName())
+            .put(ConfigConstants.OPENDISTRO_SECURITY_AUDIT_CONFIG_DISABLED_TRANSPORT_CATEGORIES, "NONE")
+            .build();
+        UserFactory factory = mock(UserFactory.class);
+        User user = new User("alice").withRequestedTenant("engineering").withSecurityRoles(List.of("analyst"));
+        when(factory.fromSerializedBase64("serialized-user")).thenReturn(user);
+        var pool = AbstractSecurityUnitTest.MOCK_POOL;
+        var context = pool.getThreadContext();
+        try (var ignored = context.stashContext(); var log = new AuditLogImpl(settings, null, null, pool, null, cs, null, factory)) {
+            log.setConfig(AuditConfig.from(settings));
+            TestAuditlogImpl.clear();
+            context.putHeader(ConfigConstants.OPENDISTRO_SECURITY_USER_HEADER, "serialized-user");
+            log.logGrantedPrivileges("indices:data/read/search", new ClusterHealthRequest(), null);
+            verify(factory).fromSerializedBase64("serialized-user");
+            var fields = TestAuditlogImpl.messages.get(0).getAsMap();
+            assertThat(fields.get(AuditMessage.REQUEST_EFFECTIVE_USER), is("alice"));
+            assertThat(fields.get(AuditMessage.REQUEST_TENANT), is("engineering"));
+            assertThat(fields.get(AuditMessage.USER_ROLES), is(List.of("analyst")));
+
+            context.putTransient(ConfigConstants.OPENDISTRO_SECURITY_USER, new User("bob").withRequestedTenant("finance"));
+            log.logGrantedPrivileges("indices:data/read/search", new ClusterHealthRequest(), null);
+            verifyNoMoreInteractions(factory);
+            var nextFields = TestAuditlogImpl.messages.get(1).getAsMap();
+            assertThat(nextFields.get(AuditMessage.REQUEST_EFFECTIVE_USER), is("bob"));
+            assertThat(nextFields.get(AuditMessage.REQUEST_TENANT), is("finance"));
+        }
     }
 
     @Test
