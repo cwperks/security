@@ -28,6 +28,14 @@ config:
     # Requests to be excluded from auditing. Wildcard patterns are supported. Default: []. Eg:
     # ignore_requests: ["indices:data/read/*", "SearchRequest"]
 
+    # Optional completion events for authenticated tasks. Exact action names only.
+    # A single REST request can start multiple matching tasks.
+    # task_completion_audit:
+    #   enabled: true
+    #   actions:
+    #     - "cluster:admin/opensearch/ppl"
+    #     - "indices:data/read/search"
+
     # Log individual operations in a bulk request. Default: false
     # resolve_bulk_requests: false
 
