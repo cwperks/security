@@ -295,123 +295,80 @@ public abstract class AbstractAuditLog implements AuditLog {
 
     @Override
     public void logMissingPrivileges(String privilege, TransportRequest request, Task task) {
-        final String action = null;
-
-        if (!checkTransportFilter(AuditCategory.MISSING_PRIVILEGES, privilege, getUser(), request)) {
-            return;
-        }
-
-        final TransportAddress remoteAddress = getRemoteAddress();
-        final List<AuditMessage> msgs = RequestResolver.resolve(
-            AuditCategory.MISSING_PRIVILEGES,
-            getOrigin(),
-            action,
-            privilege,
-            getUser(),
-            null,
-            null,
-            getTenant(),
-            remoteAddress,
-            request,
-            getThreadContextHeaders(),
-            task,
-            resolver,
-            clusterService,
-            settings,
-            auditConfigFilter.shouldLogRequestBody() && !auditConfigFilter.isBodyExcluded(privilege != null ? privilege : action),
-            auditConfigFilter.shouldResolveIndices(),
-            auditConfigFilter.shouldResolveBulkRequests(),
-            securityIndex,
-            auditConfigFilter.shouldExcludeSensitiveHeaders(),
-            null
-        );
-
-        User resolvedUser = resolveUser();
-        for (AuditMessage msg : msgs) {
-            enrichWithUserContext(msg, resolvedUser);
-            save(msg);
-        }
+        logTransportEvent(AuditCategory.MISSING_PRIVILEGES, privilege, request, task, null);
     }
 
     @Override
     public void logGrantedPrivileges(String privilege, TransportRequest request, Task task) {
-        final String action = null;
-
-        if (!checkTransportFilter(AuditCategory.GRANTED_PRIVILEGES, privilege, getUser(), request)) {
-            return;
-        }
-
-        final TransportAddress remoteAddress = getRemoteAddress();
-        final List<AuditMessage> msgs = RequestResolver.resolve(
-            AuditCategory.GRANTED_PRIVILEGES,
-            getOrigin(),
-            action,
-            privilege,
-            getUser(),
-            null,
-            null,
-            getTenant(),
-            remoteAddress,
-            request,
-            getThreadContextHeaders(),
-            task,
-            resolver,
-            clusterService,
-            settings,
-            auditConfigFilter.shouldLogRequestBody() && !auditConfigFilter.isBodyExcluded(privilege != null ? privilege : action),
-            auditConfigFilter.shouldResolveIndices(),
-            auditConfigFilter.shouldResolveBulkRequests(),
-            securityIndex,
-            auditConfigFilter.shouldExcludeSensitiveHeaders(),
-            null
-        );
-
-        User resolvedUser = resolveUser();
-        for (AuditMessage msg : msgs) {
-            enrichWithUserContext(msg, resolvedUser);
-            save(msg);
-        }
+        logTransportEvent(AuditCategory.GRANTED_PRIVILEGES, privilege, request, task, null);
     }
 
     @Override
     public void logIndexEvent(String privilege, TransportRequest request, Task task) {
-        if (!checkTransportFilter(AuditCategory.INDEX_EVENT, privilege, getUser(), request)) {
+        if (privilege != null && privilege.startsWith("indices:admin/")) {
+            logTransportEvent(AuditCategory.INDEX_EVENT, privilege, request, task, null);
+        }
+    }
+
+    @Override
+    public void logBadHeaders(TransportRequest request, String action, Task task) {
+        logTransportEvent(AuditCategory.BAD_HEADERS, action, request, task, null);
+    }
+
+    @Override
+    public void logSecurityIndexAttempt(TransportRequest request, String action, Task task) {
+        logTransportEvent(AuditCategory.OPENDISTRO_SECURITY_INDEX_ATTEMPT, action, request, task, null);
+    }
+
+    @Override
+    public void logSSLException(TransportRequest request, Throwable t, String action, Task task) {
+        logTransportEvent(AuditCategory.SSL_EXCEPTION, action, request, task, t);
+    }
+
+    private void logTransportEvent(AuditCategory category, String operation, TransportRequest request, Task task, Throwable exception) {
+        final User user = resolveUser();
+        final String username = user == null ? null : user.getName();
+        if (!checkTransportFilter(category, operation, username, request)) {
             return;
         }
-        // log only cluster admin action
-        if (!privilege.startsWith("indices:admin/")) {
-            return;
-        }
-        final TransportAddress remoteAddress = getRemoteAddress();
-        final List<AuditMessage> msgs = RequestResolver.resolve(
-            AuditCategory.INDEX_EVENT,
-            getOrigin(),
+
+        // The audit schema distinguishes the checked privilege from the transport action.
+        final boolean usePrivilege = switch (category) {
+            case MISSING_PRIVILEGES, GRANTED_PRIVILEGES, INDEX_EVENT -> true;
+            default -> false;
+        };
+        final boolean sslException = category == AuditCategory.SSL_EXCEPTION;
+        final boolean securityIndexAttempt = category == AuditCategory.OPENDISTRO_SECURITY_INDEX_ATTEMPT;
+        final List<AuditMessage> messages = RequestResolver.resolve(
+            category,
+            sslException ? Origin.TRANSPORT : getOrigin(),
+            usePrivilege ? null : operation,
+            usePrivilege ? operation : null,
+            username,
+            sslException || securityIndexAttempt ? Boolean.FALSE : null,
             null,
-            privilege,
-            getUser(),
-            null,
-            null,
-            getTenant(),
-            remoteAddress,
+            user == null ? null : user.getRequestedTenant(),
+            getRemoteAddress(),
             request,
             getThreadContextHeaders(),
             task,
             resolver,
             clusterService,
             settings,
-            auditConfigFilter.shouldLogRequestBody() && !auditConfigFilter.isBodyExcluded(privilege),
+            auditConfigFilter.shouldLogRequestBody() && !auditConfigFilter.isBodyExcluded(operation),
             auditConfigFilter.shouldResolveIndices(),
             auditConfigFilter.shouldResolveBulkRequests(),
             securityIndex,
             auditConfigFilter.shouldExcludeSensitiveHeaders(),
-            null
+            exception
         );
 
-        User resolvedUser = resolveUser();
-        msgs.forEach(msg -> {
-            enrichWithUserContext(msg, resolvedUser);
+        for (AuditMessage msg : messages) {
+            if (usePrivilege || securityIndexAttempt) {
+                enrichWithUserContext(msg, user);
+            }
             save(msg);
-        });
+        }
     }
 
     @Override
@@ -602,43 +559,6 @@ public abstract class AbstractAuditLog implements AuditLog {
     }
 
     @Override
-    public void logBadHeaders(TransportRequest request, String action, Task task) {
-
-        if (!checkTransportFilter(AuditCategory.BAD_HEADERS, action, getUser(), request)) {
-            return;
-        }
-
-        final TransportAddress remoteAddress = getRemoteAddress();
-        final List<AuditMessage> msgs = RequestResolver.resolve(
-            AuditCategory.BAD_HEADERS,
-            getOrigin(),
-            action,
-            null,
-            getUser(),
-            null,
-            null,
-            getTenant(),
-            remoteAddress,
-            request,
-            getThreadContextHeaders(),
-            task,
-            resolver,
-            clusterService,
-            settings,
-            auditConfigFilter.shouldLogRequestBody() && !auditConfigFilter.isBodyExcluded(action),
-            auditConfigFilter.shouldResolveIndices(),
-            auditConfigFilter.shouldResolveBulkRequests(),
-            securityIndex,
-            auditConfigFilter.shouldExcludeSensitiveHeaders(),
-            null
-        );
-
-        for (AuditMessage msg : msgs) {
-            save(msg);
-        }
-    }
-
-    @Override
     public void logBadHeaders(SecurityRequest request) {
 
         if (!checkRestFilter(AuditCategory.BAD_HEADERS, getUser(), request)) {
@@ -653,83 +573,6 @@ public abstract class AbstractAuditLog implements AuditLog {
         msg.addTenant(getTenant(request));
 
         save(msg);
-    }
-
-    @Override
-    public void logSecurityIndexAttempt(TransportRequest request, String action, Task task) {
-
-        if (!checkTransportFilter(AuditCategory.OPENDISTRO_SECURITY_INDEX_ATTEMPT, action, getUser(), request)) {
-            return;
-        }
-
-        final TransportAddress remoteAddress = getRemoteAddress();
-        final List<AuditMessage> msgs = RequestResolver.resolve(
-            AuditCategory.OPENDISTRO_SECURITY_INDEX_ATTEMPT,
-            getOrigin(),
-            action,
-            null,
-            getUser(),
-            false,
-            null,
-            getTenant(),
-            remoteAddress,
-            request,
-            getThreadContextHeaders(),
-            task,
-            resolver,
-            clusterService,
-            settings,
-            auditConfigFilter.shouldLogRequestBody() && !auditConfigFilter.isBodyExcluded(action),
-            auditConfigFilter.shouldResolveIndices(),
-            auditConfigFilter.shouldResolveBulkRequests(),
-            securityIndex,
-            auditConfigFilter.shouldExcludeSensitiveHeaders(),
-            null
-        );
-
-        User resolvedUser = resolveUser();
-        for (AuditMessage msg : msgs) {
-            enrichWithUserContext(msg, resolvedUser);
-            save(msg);
-        }
-    }
-
-    @Override
-    public void logSSLException(TransportRequest request, Throwable t, String action, Task task) {
-
-        if (!checkTransportFilter(AuditCategory.SSL_EXCEPTION, action, getUser(), request)) {
-            return;
-        }
-
-        final TransportAddress remoteAddress = getRemoteAddress();
-
-        final List<AuditMessage> msgs = RequestResolver.resolve(
-            AuditCategory.SSL_EXCEPTION,
-            Origin.TRANSPORT,
-            action,
-            null,
-            getUser(),
-            false,
-            null,
-            getTenant(),
-            remoteAddress,
-            request,
-            getThreadContextHeaders(),
-            task,
-            resolver,
-            clusterService,
-            settings,
-            auditConfigFilter.shouldLogRequestBody() && !auditConfigFilter.isBodyExcluded(action),
-            auditConfigFilter.shouldResolveIndices(),
-            auditConfigFilter.shouldResolveBulkRequests(),
-            securityIndex,
-            auditConfigFilter.shouldExcludeSensitiveHeaders(),
-            t
-        );
-
-        for (AuditMessage msg : msgs) {
-            save(msg);
-        }
     }
 
     @Override
@@ -1276,13 +1119,13 @@ public abstract class AbstractAuditLog implements AuditLog {
      * then falls back to deserializing from the serialized header (transport hops).
      */
     private User resolveUser() {
-        User user = threadPool.getThreadContext().getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER);
-        if (user == null && threadPool.getThreadContext().getHeader(ConfigConstants.OPENDISTRO_SECURITY_USER_HEADER) != null) {
-            user = this.userFactory.fromSerializedBase64(
-                threadPool.getThreadContext().getHeader(ConfigConstants.OPENDISTRO_SECURITY_USER_HEADER)
-            );
+        final ThreadContext context = threadPool.getThreadContext();
+        final User user = context.getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER);
+        if (user != null) {
+            return user;
         }
-        return user;
+        final String serializedUser = context.getHeader(ConfigConstants.OPENDISTRO_SECURITY_USER_HEADER);
+        return serializedUser == null ? null : userFactory.fromSerializedBase64(serializedUser);
     }
 
     private String getUser() {
@@ -1291,12 +1134,7 @@ public abstract class AbstractAuditLog implements AuditLog {
     }
 
     private String getTenant() {
-        User user = threadPool.getThreadContext().getTransient(ConfigConstants.OPENDISTRO_SECURITY_USER);
-        if (user == null && threadPool.getThreadContext().getHeader(ConfigConstants.OPENDISTRO_SECURITY_USER_HEADER) != null) {
-            user = this.userFactory.fromSerializedBase64(
-                threadPool.getThreadContext().getHeader(ConfigConstants.OPENDISTRO_SECURITY_USER_HEADER)
-            );
-        }
+        User user = resolveUser();
         return user == null ? null : user.getRequestedTenant();
     }
 

@@ -11,6 +11,8 @@
 
 package org.opensearch.security.auditlog.impl;
 
+import java.util.List;
+
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
@@ -21,6 +23,7 @@ import org.opensearch.cluster.ClusterName;
 import org.opensearch.cluster.node.DiscoveryNode;
 import org.opensearch.cluster.service.ClusterService;
 import org.opensearch.common.settings.Settings;
+import org.opensearch.security.auditlog.AuditLog.Origin;
 import org.opensearch.security.auditlog.AuditTestUtils;
 import org.opensearch.security.auditlog.config.AuditConfig;
 import org.opensearch.security.auditlog.helper.RetrySink;
@@ -28,11 +31,15 @@ import org.opensearch.security.auditlog.integration.TestAuditlogImpl;
 import org.opensearch.security.filter.SecurityRequestChannel;
 import org.opensearch.security.support.ConfigConstants;
 import org.opensearch.security.test.AbstractSecurityUnitTest;
+import org.opensearch.security.user.User;
+import org.opensearch.security.user.UserFactory;
 import org.opensearch.transport.TransportRequest;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.is;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 public class AuditlogTest {
@@ -59,6 +66,87 @@ public class AuditlogTest {
         TestAuditlogImpl.clear();
         al.logGrantedPrivileges("indices:data/read/search", new ClusterHealthRequest(), null);
         assertThat(TestAuditlogImpl.messages.size(), is(1));
+    }
+
+    @Test
+    public void testTransportAuditResolvesHeaderUserOncePerEvent() throws Exception {
+        Settings settings = Settings.builder()
+            .put("plugins.security.audit.type", TestAuditlogImpl.class.getName())
+            .put(ConfigConstants.OPENDISTRO_SECURITY_AUDIT_CONFIG_DISABLED_TRANSPORT_CATEGORIES, "NONE")
+            .build();
+        UserFactory factory = mock(UserFactory.class);
+        User user = new User("alice").withRequestedTenant("engineering").withSecurityRoles(List.of("analyst"));
+        when(factory.fromSerializedBase64("serialized-user")).thenReturn(user);
+        var pool = AbstractSecurityUnitTest.MOCK_POOL;
+        var context = pool.getThreadContext();
+        try (var ignored = context.stashContext(); var log = new AuditLogImpl(settings, null, null, pool, null, cs, null, factory)) {
+            log.setConfig(AuditConfig.from(settings));
+            TestAuditlogImpl.clear();
+            context.putHeader(ConfigConstants.OPENDISTRO_SECURITY_USER_HEADER, "serialized-user");
+            log.logGrantedPrivileges("indices:data/read/search", new ClusterHealthRequest(), null);
+            verify(factory).fromSerializedBase64("serialized-user");
+            var fields = TestAuditlogImpl.messages.get(0).getAsMap();
+            assertThat(fields.get(AuditMessage.REQUEST_EFFECTIVE_USER), is("alice"));
+            assertThat(fields.get(AuditMessage.REQUEST_TENANT), is("engineering"));
+            assertThat(fields.get(AuditMessage.USER_ROLES), is(List.of("analyst")));
+
+            context.putTransient(ConfigConstants.OPENDISTRO_SECURITY_USER, new User("bob").withRequestedTenant("finance"));
+            log.logGrantedPrivileges("indices:data/read/search", new ClusterHealthRequest(), null);
+            verifyNoMoreInteractions(factory);
+            var nextFields = TestAuditlogImpl.messages.get(1).getAsMap();
+            assertThat(nextFields.get(AuditMessage.REQUEST_EFFECTIVE_USER), is("bob"));
+            assertThat(nextFields.get(AuditMessage.REQUEST_TENANT), is("finance"));
+        }
+    }
+
+    @Test
+    public void testTransportEventsPreserveCategorySpecificFields() throws Exception {
+        Settings settings = Settings.builder()
+            .put("plugins.security.audit.type", TestAuditlogImpl.class.getName())
+            .put(ConfigConstants.OPENDISTRO_SECURITY_AUDIT_CONFIG_DISABLED_TRANSPORT_CATEGORIES, "NONE")
+            .build();
+        var pool = AbstractSecurityUnitTest.MOCK_POOL;
+        var context = pool.getThreadContext();
+        try (var ignored = context.stashContext(); var log = AuditTestUtils.createAuditLog(settings, null, null, pool, null, cs)) {
+            TestAuditlogImpl.clear();
+            context.putTransient(ConfigConstants.OPENDISTRO_SECURITY_ORIGIN, Origin.REST.toString());
+            context.putTransient(ConfigConstants.OPENDISTRO_SECURITY_USER, new User("alice").withSecurityRoles(List.of("analyst")));
+            var request = new TransportRequest.Empty();
+            String action = "indices:admin/create";
+            log.logIndexEvent("indices:data/read/search", request, null);
+            assertThat(TestAuditlogImpl.messages.size(), is(0));
+
+            log.logIndexEvent(action, request, null);
+            log.logSecurityIndexAttempt(request, action, null);
+            log.logBadHeaders(request, action, null);
+            log.logSSLException(request, new Exception("test transport failure"), action, null);
+            assertThat(TestAuditlogImpl.messages.size(), is(4));
+
+            var index = TestAuditlogImpl.messages.get(0).getAsMap();
+            assertThat(index.get(AuditMessage.PRIVILEGE), is(action));
+            Assert.assertFalse(index.containsKey(AuditMessage.TRANSPORT_ACTION));
+            Assert.assertFalse(index.containsKey(AuditMessage.IS_ADMIN_DN));
+            assertThat(index.get(AuditMessage.USER_ROLES), is(List.of("analyst")));
+
+            var attempt = TestAuditlogImpl.messages.get(1).getAsMap();
+            assertThat(attempt.get(AuditMessage.TRANSPORT_ACTION), is(action));
+            Assert.assertFalse(attempt.containsKey(AuditMessage.PRIVILEGE));
+            assertThat(attempt.get(AuditMessage.IS_ADMIN_DN), is(false));
+            assertThat(attempt.get(AuditMessage.USER_ROLES), is(List.of("analyst")));
+
+            var headers = TestAuditlogImpl.messages.get(2).getAsMap();
+            assertThat(headers.get(AuditMessage.ORIGIN), is(Origin.REST));
+            assertThat(headers.get(AuditMessage.TRANSPORT_ACTION), is(action));
+            Assert.assertFalse(headers.containsKey(AuditMessage.IS_ADMIN_DN));
+            Assert.assertFalse(headers.containsKey(AuditMessage.USER_ROLES));
+
+            var ssl = TestAuditlogImpl.messages.get(3).getAsMap();
+            assertThat(ssl.get(AuditMessage.ORIGIN), is(Origin.TRANSPORT));
+            assertThat(ssl.get(AuditMessage.TRANSPORT_ACTION), is(action));
+            assertThat(ssl.get(AuditMessage.IS_ADMIN_DN), is(false));
+            Assert.assertTrue(ssl.get(AuditMessage.EXCEPTION).toString().contains("test transport failure"));
+            Assert.assertFalse(ssl.containsKey(AuditMessage.USER_ROLES));
+        }
     }
 
     @Test
