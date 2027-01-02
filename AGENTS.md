@@ -84,6 +84,12 @@ opensearch_version = System.getProperty("opensearch.version", "3.8.0-SNAPSHOT")
 
 ## Testing
 
+### Optional fork benchmarks
+
+The FLS and field masking pilot in `benchmarks/` runs only with `-I benchmarks/init.gradle`.
+Use `./gradlew -I benchmarks/init.gradle verifyFlsFixtures` to check all fixtures.
+See [benchmarks/README.md](benchmarks/README.md) for JMH commands, evaluation design and dependency scope.
+
 ### Unit Tests
 
 - Located in `src/test/`
