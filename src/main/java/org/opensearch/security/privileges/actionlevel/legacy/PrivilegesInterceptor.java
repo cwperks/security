@@ -16,11 +16,9 @@ import java.util.Set;
 import java.util.function.Supplier;
 
 import com.google.common.collect.ImmutableMap;
-import com.google.common.collect.ImmutableSet;
 import org.apache.logging.log4j.LogManager;
 import org.apache.logging.log4j.Logger;
 
-import org.opensearch.OpenSearchException;
 import org.opensearch.action.ActionRequest;
 import org.opensearch.action.DocWriteRequest;
 import org.opensearch.action.IndicesRequest.Replaceable;
@@ -74,21 +72,11 @@ public class PrivilegesInterceptor {
     );
 
     private static final String USER_TENANT = "__user__";
-    private static final String EMPTY_STRING = "";
     private static final Map<String, Object> KIBANA_INDEX_SETTINGS = ImmutableMap.of(
         IndexMetadata.SETTING_NUMBER_OF_SHARDS,
         1,
         IndexMetadata.SETTING_AUTO_EXPAND_REPLICAS,
         "0-1"
-    );
-
-    private static final ImmutableSet<String> READ_ONLY_ALLOWED_ACTIONS = ImmutableSet.of(
-        "indices:admin/get",
-        "indices:data/read/get",
-        "indices:data/read/search",
-        "indices:data/read/msearch",
-        "indices:data/read/mget",
-        "indices:data/read/mget[shard]"
     );
 
     protected final Logger log = LogManager.getLogger(this.getClass());
@@ -143,7 +131,7 @@ public class PrivilegesInterceptor {
 
         String dashboardsIndex = config.dashboardsIndex();
         boolean dashboardsIndexOnly = resolveToDashboardsIndexOrAlias(requestedResolved, dashboardsIndex);
-        TenantPrivileges.ActionType actionType = getActionTypeForAction(action);
+        TenantPrivileges.ActionType actionType = TenantPrivileges.ActionType.forDashboardsAction(action);
 
         // The global tenant keeps the original index and still goes through normal privilege evaluation.
         if (requestedTenant == null || requestedTenant.isEmpty()) {
@@ -155,7 +143,7 @@ public class PrivilegesInterceptor {
 
         boolean privateTenant = USER_TENANT.equals(requestedTenant) || user.getName().equals(requestedTenant);
         String tenant = privateTenant ? user.getName() : requestedTenant;
-        String tenantAlias = tenantAliasName(dashboardsIndex, tenant);
+        String tenantAlias = config.tenantAliasName(tenant);
         Set<String> indices = requestedResolved.getAllIndices();
         boolean targetsTenantIndex = indices.size() == 1 && indices.iterator().next().startsWith(tenantAlias);
 
@@ -212,14 +200,6 @@ public class PrivilegesInterceptor {
         }
 
         documentAllowList.applyTo(threadPool.getThreadContext());
-    }
-
-    static TenantPrivileges.ActionType getActionTypeForAction(String action) {
-        if (READ_ONLY_ALLOWED_ACTIONS.contains(action)) {
-            return TenantPrivileges.ActionType.READ;
-        } else {
-            return TenantPrivileges.ActionType.WRITE;
-        }
     }
 
     private String getConcreteIndexName(String name, Map<String, IndexAbstraction> indicesLookup) {
@@ -312,15 +292,6 @@ public class PrivilegesInterceptor {
             log.warn("Cannot rewrite the Dashboards index for request type {}", request.getClass());
         }
         return null;
-    }
-
-    private String tenantAliasName(final String originalDashboardsIndex, final String tenant) {
-
-        if (tenant == null) {
-            throw new OpenSearchException("tenant must not be null here");
-        }
-
-        return originalDashboardsIndex + "_" + tenant.hashCode() + "_" + tenant.toLowerCase().replaceAll("[^a-z0-9]+", EMPTY_STRING);
     }
 
     private static boolean resolveToDashboardsIndexOrAlias(final Resolved requestedResolved, final String dashboardsIndexName) {
