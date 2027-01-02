@@ -1,0 +1,33 @@
+/*
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+// Opt in with -I benchmarks/init.gradle. Nothing is added to the plugin's dependency graph.
+gradle.projectsEvaluated {
+    def project = gradle.rootProject
+    def jmh = project.configurations.detachedConfiguration(
+        project.dependencies.create('org.openjdk.jmh:jmh-core:1.37')
+    )
+    def processor = project.configurations.detachedConfiguration(
+        project.dependencies.create('org.openjdk.jmh:jmh-generator-annprocess:1.37')
+    )
+    def benchmarkClasspath = project.files(jmh, project.sourceSets.main.output, project.configurations.testRuntimeClasspath)
+    def compile = project.tasks.register('compileFlsBenchmarks', JavaCompile) {
+        source project.fileTree('benchmarks/src') { include '**/*.java' }
+        classpath = benchmarkClasspath
+        destinationDirectory.set(project.layout.buildDirectory.dir('benchmarks/classes'))
+        options.annotationProcessorPath = processor
+        options.compilerArgs.remove("-proc:none")
+        options.compilerArgs.addAll(['-processor', 'org.openjdk.jmh.generators.BenchmarkProcessor'])
+    }
+    def runtime = project.files(compile.flatMap { it.destinationDirectory }, benchmarkClasspath)
+    project.tasks.register('verifyFlsFixtures', JavaExec) {
+        classpath = runtime
+        mainClass.set('org.opensearch.security.privileges.dlsfls.FlsSourceBenchmark')
+    }
+    project.tasks.register('flsBenchmark', JavaExec) {
+        classpath = runtime
+        mainClass.set('org.openjdk.jmh.Main')
+        args 'FlsSourceBenchmark'
+    }
+}
