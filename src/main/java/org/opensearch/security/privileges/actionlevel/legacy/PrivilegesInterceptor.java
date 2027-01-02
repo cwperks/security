@@ -258,112 +258,60 @@ public class PrivilegesInterceptor {
     }
 
     private CreateIndexRequestBuilder replaceIndex(final ActionRequest request, final String oldIndexName, final String newIndexName) {
-        boolean kibOk = false;
-        CreateIndexRequestBuilder createIndexRequestBuilder = null;
+        log.debug("{} index will be replaced with {} in this {} request", oldIndexName, newIndexName, request.getClass().getName());
 
-        if (log.isDebugEnabled()) {
-            log.debug("{} index will be replaced with {} in this {} request", oldIndexName, newIndexName, request.getClass().getName());
-        }
-
-        String[] newIndexNames = new String[] { newIndexName };
-
-        // CreateIndexRequest
-        if (request instanceof CreateIndexRequest) {
+        if (request instanceof CreateIndexRequest create) {
             String concreteName = getConcreteIndexName(newIndexName, clusterStateSupplier.get().getMetadata().getIndicesLookup());
             if (concreteName != null) {
-                // use new name for alias and suffixed index name
-                ((CreateIndexRequest) request).index(concreteName).alias(new Alias(newIndexName));
+                create.index(concreteName).alias(new Alias(newIndexName));
             } else {
-                ((CreateIndexRequest) request).index(newIndexName);
+                create.index(newIndexName);
             }
-            kibOk = true;
-        } else if (request instanceof BulkRequest) {
-            BulkRequest bulkRequest = (BulkRequest) request;
-            for (DocWriteRequest<?> ar : bulkRequest.requests()) {
-
-                if (ar instanceof DeleteRequest) {
-                    ((DeleteRequest) ar).index(newIndexName);
-                }
-
-                if (ar instanceof IndexRequest) {
-                    ((IndexRequest) ar).index(newIndexName);
-                }
-
-                if (ar instanceof UpdateRequest) {
-                    ((UpdateRequest) ar).index(newIndexName);
+        } else if (request instanceof BulkRequest bulk) {
+            for (DocWriteRequest<?> item : bulk.requests()) {
+                if (item instanceof DeleteRequest || item instanceof IndexRequest || item instanceof UpdateRequest) {
+                    item.index(newIndexName);
                 }
             }
-
-            // Please see comment for DeleteRequest below. Multi-tenant index may be auto created for any type of
-            // DocWriteRequest
-            if (!bulkRequest.requests().isEmpty()) {
-                createIndexRequestBuilder = newCreateIndexRequestBuilderIfAbsent(newIndexName);
+            if (!bulk.requests().isEmpty()) {
+                return newCreateIndexRequestBuilderIfAbsent(newIndexName);
             }
-
-            kibOk = true;
-
-        } else if (request instanceof MultiGetRequest) {
-
-            for (Item item : ((MultiGetRequest) request).getItems()) {
+        } else if (request instanceof MultiGetRequest multiGet) {
+            for (Item item : multiGet.getItems()) {
                 item.index(newIndexName);
             }
-
-            kibOk = true;
-
-        } else if (request instanceof MultiSearchRequest) {
-
-            for (SearchRequest ar : ((MultiSearchRequest) request).requests()) {
-                ar.indices(newIndexNames);
+        } else if (request instanceof MultiSearchRequest multiSearch) {
+            String[] indices = { newIndexName };
+            for (SearchRequest search : multiSearch.requests()) {
+                search.indices(indices);
             }
-
-            kibOk = true;
-
-        } else if (request instanceof MultiTermVectorsRequest) {
-
-            for (TermVectorsRequest ar : (Iterable<TermVectorsRequest>) () -> ((MultiTermVectorsRequest) request).iterator()) {
-                ar.index(newIndexName);
+        } else if (request instanceof MultiTermVectorsRequest multiTermVectors) {
+            for (TermVectorsRequest termVectors : multiTermVectors) {
+                termVectors.index(newIndexName);
             }
-
-            kibOk = true;
-        } else if (request instanceof UpdateRequest) {
-            ((UpdateRequest) request).index(newIndexName);
-            createIndexRequestBuilder = newCreateIndexRequestBuilderIfAbsent(newIndexName);
-            kibOk = true;
-        } else if (request instanceof IndexRequest) {
-            createIndexRequestBuilder = newCreateIndexRequestBuilderIfAbsent(newIndexName);
-            ((IndexRequest) request).index(newIndexName);
-            kibOk = true;
-        } else if (request instanceof DeleteRequest) {
-            ((DeleteRequest) request).index(newIndexName);
-            // Usually only IndexRequest and UpdateRequest auto create index if it does not exist,
-            // but custom DeleteRequest can also auto create index (see TransportBulkAction.doInternalExecute()).
-            // It should be OK to create the index in a rare cases where it would not be created otherwise to minimize
-            // the risk of auto create that will create the tenant index without the alias.
-            createIndexRequestBuilder = newCreateIndexRequestBuilderIfAbsent(newIndexName);
-            kibOk = true;
-        } else if (request instanceof SingleShardRequest) {
-            ((SingleShardRequest<?>) request).index(newIndexName);
-            kibOk = true;
-        } else if (request instanceof RefreshRequest) {
-            ((RefreshRequest) request).indices(newIndexNames); // ???
-            kibOk = true;
-        } else if (request instanceof ReplicationRequest) {
-            ((ReplicationRequest<?>) request).index(newIndexName);
-            kibOk = true;
-        } else if (request instanceof Replaceable) {
-            Replaceable replaceableRequest = (Replaceable) request;
-            replaceableRequest.indices(newIndexNames);
-            kibOk = true;
-        } else if (request instanceof GetFieldMappingsIndexRequest || request instanceof GetFieldMappingsRequest) {
-            kibOk = true;
-        } else {
-            log.warn("Dont know what to do (1) with {}", request.getClass());
+        } else if (request instanceof UpdateRequest update) {
+            update.index(newIndexName);
+            return newCreateIndexRequestBuilderIfAbsent(newIndexName);
+        } else if (request instanceof IndexRequest index) {
+            CreateIndexRequestBuilder builder = newCreateIndexRequestBuilderIfAbsent(newIndexName);
+            index.index(newIndexName);
+            return builder;
+        } else if (request instanceof DeleteRequest delete) {
+            // Custom deletes can auto-create an index. Prepare the alias first, as for other document writes.
+            delete.index(newIndexName);
+            return newCreateIndexRequestBuilderIfAbsent(newIndexName);
+        } else if (request instanceof SingleShardRequest<?> singleShard) {
+            singleShard.index(newIndexName);
+        } else if (request instanceof RefreshRequest refresh) {
+            refresh.indices(newIndexName);
+        } else if (request instanceof ReplicationRequest<?> replication) {
+            replication.index(newIndexName);
+        } else if (request instanceof Replaceable replaceable) {
+            replaceable.indices(newIndexName);
+        } else if (!(request instanceof GetFieldMappingsIndexRequest || request instanceof GetFieldMappingsRequest)) {
+            log.warn("Cannot rewrite the Dashboards index for request type {}", request.getClass());
         }
-
-        if (!kibOk) {
-            log.warn("Dont know what to do (2) with {}", request.getClass());
-        }
-        return createIndexRequestBuilder;
+        return null;
     }
 
     private String tenantAliasName(final String originalDashboardsIndex, final String tenant) {
