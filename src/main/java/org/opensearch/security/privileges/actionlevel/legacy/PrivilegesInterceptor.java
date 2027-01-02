@@ -117,10 +117,8 @@ public class PrivilegesInterceptor {
     }
 
     /**
-     * return Boolean.TRUE to prematurely deny request
-     * return Boolean.FALSE to prematurely allow request
-     * return null to go through original eval flow
-     *
+     * A grant or denial ends privilege evaluation. Otherwise the caller continues its normal checks.
+     * Only a top-level Dashboards request for a non-global tenant needs rewriting.
      */
     public ReplaceResult replaceDashboardsIndex(
         final ActionRequest request,
@@ -129,134 +127,77 @@ public class PrivilegesInterceptor {
         final Resolved requestedResolved,
         final PrivilegesEvaluationContext context
     ) {
-        DashboardsMultiTenancyConfiguration config = this.multiTenancyConfigurationSupplier.get();
-
-        final boolean enabled = config.multitenancyEnabled();// config.dynamic.kibana.multitenancy_enabled;
-
-        if (!enabled) {
+        DashboardsMultiTenancyConfiguration config = multiTenancyConfigurationSupplier.get();
+        if (!config.multitenancyEnabled()) {
             return CONTINUE_EVALUATION_REPLACE_RESULT;
         }
-
-        TenantPrivileges tenantPrivileges = this.tenantPrivilegesSupplier.get();
-
-        // next two lines needs to be retrieved from configuration
-        final String dashboardsServerUsername = config.dashboardsServerUsername();// config.dynamic.kibana.server_username;
-        final String dashboardsIndexName = config.dashboardsIndex();// config.dynamic.kibana.index;
 
         String requestedTenant = user.getRequestedTenant();
-        if (USER_TENANT.equals(requestedTenant)) {
-            final boolean private_tenant_enabled = config.privateTenantEnabled();
-            if (!private_tenant_enabled) {
-                return ACCESS_DENIED_REPLACE_RESULT;
-            }
+        // The explicit private tenant selector is checked even for the Dashboards server user.
+        if (USER_TENANT.equals(requestedTenant) && !config.privateTenantEnabled()) {
+            return ACCESS_DENIED_REPLACE_RESULT;
         }
-
-        final boolean isDebugEnabled = log.isDebugEnabled();
-        if (isDebugEnabled) {
-            log.debug("raw requestedTenant: '" + requestedTenant + "'");
-        }
-
-        // intercept when requests are not made by the kibana server and if the kibana index/alias (.kibana) is the only index/alias
-        // involved
-        final boolean dashboardsIndexOnly = !user.getName().equals(dashboardsServerUsername)
-            && resolveToDashboardsIndexOrAlias(requestedResolved, dashboardsIndexName);
-        final boolean isTraceEnabled = log.isTraceEnabled();
-
-        TenantPrivileges.ActionType actionType = getActionTypeForAction(action);
-
-        if (requestedTenant == null || requestedTenant.length() == 0) {
-            if (isTraceEnabled) {
-                log.trace("No tenant, will resolve to " + dashboardsIndexName);
-            }
-
-            if (dashboardsIndexOnly && !tenantPrivileges.hasTenantPrivilege(context, "global_tenant", actionType)) {
-                return ACCESS_DENIED_REPLACE_RESULT;
-            }
-
+        if (user.getName().equals(config.dashboardsServerUsername()) || requestedResolved.isLocalAll()) {
             return CONTINUE_EVALUATION_REPLACE_RESULT;
         }
 
-        boolean isPrivateTenant;
+        String dashboardsIndex = config.dashboardsIndex();
+        boolean dashboardsIndexOnly = resolveToDashboardsIndexOrAlias(requestedResolved, dashboardsIndex);
+        TenantPrivileges.ActionType actionType = getActionTypeForAction(action);
 
-        if (USER_TENANT.equals(requestedTenant) || user.getName().equals(requestedTenant)) {
-            requestedTenant = user.getName();
-            isPrivateTenant = true;
-        } else {
-            isPrivateTenant = false;
-        }
-
-        if (isDebugEnabled && !user.getName().equals(dashboardsServerUsername)) {
-            // log statements only here
-            log.debug("requestedResolved: " + requestedResolved);
-        }
-
-        // request not made by the kibana server and user index is the only index/alias involved
-        if (!user.getName().equals(dashboardsServerUsername) && !requestedResolved.isLocalAll()) {
-            final Set<String> indices = requestedResolved.getAllIndices();
-            final String tenantIndexName = tenantAliasName(dashboardsIndexName, requestedTenant);
-            if (indices.size() == 1
-                && indices.iterator().next().startsWith(tenantIndexName)
-                && (isPrivateTenant || tenantPrivileges.hasTenantPrivilege(context, requestedTenant, actionType))) {
-                return ACCESS_GRANTED_REPLACE_RESULT;
-            }
-        }
-
-        // intercept when requests are not made by the kibana server and if the kibana index/alias (.kibana) is the only index/alias
-        // involved
-        if (dashboardsIndexOnly) {
-
-            if (isDebugEnabled) {
-                log.debug("requestedTenant: " + requestedTenant);
-                log.debug("is user tenant: " + requestedTenant.equals(user.getName()));
-            }
-
-            if (!isPrivateTenant && !tenantPrivileges.hasTenantPrivilege(context, requestedTenant, actionType)) {
+        // The global tenant keeps the original index and still goes through normal privilege evaluation.
+        if (requestedTenant == null || requestedTenant.isEmpty()) {
+            if (dashboardsIndexOnly && !tenantPrivilegesSupplier.get().hasTenantPrivilege(context, "global_tenant", actionType)) {
                 return ACCESS_DENIED_REPLACE_RESULT;
             }
-
-            // TODO handle user tenant in that way that this tenant cannot be specified as
-            // regular tenant
-            // to avoid security issue
-
-            final String tenantIndexName = tenantAliasName(dashboardsIndexName, requestedTenant);
-
-            // The new DLS/FLS implementation defaults to a "deny all" pattern in case no roles are configured
-            // for an index. As the PrivilegeInterceptor grants access to indices bypassing index privileges,
-            // we need to allow-list these indices.
-            applyDocumentAllowList(tenantIndexName);
-            return newAccessGrantedReplaceResult(replaceIndex(request, dashboardsIndexName, tenantIndexName, action));
-
-        } else if (!user.getName().equals(dashboardsServerUsername)) {
-
-            if (isTraceEnabled) {
-                log.trace("not a request to only the .kibana index");
-                log.trace(user.getName() + "/" + dashboardsServerUsername);
-                log.trace(requestedResolved + " does not contain only " + dashboardsIndexName);
-            }
-
-            // For multi-document actions (_mget, _bulk, _msearch, _mtv), deny any request
-            // that directly references a concrete dashboards tenant index.
-            // Legitimate Dashboards requests always go through the top-level alias which gets rewritten
-            // by the interceptor.
-            // We check originalRequested (what the user explicitly specified) rather than allIndices
-            // (the fully resolved set) to avoid false positives from broad queries like _cat/indices
-            // where tenant indices are incidentally included in the resolution.
-            if ((request instanceof BulkRequest
-                || request instanceof MultiGetRequest
-                || request instanceof MultiSearchRequest
-                || request instanceof MultiTermVectorsRequest) && !requestedResolved.isLocalAll()) {
-                final Set<String> originalRequested = requestedResolved.getOriginalRequested();
-
-                for (String idx : originalRequested) {
-                    if (idx.startsWith(dashboardsIndexName + "_")) {
-                        return ACCESS_DENIED_REPLACE_RESULT;
-                    }
-                }
-            }
-
+            return CONTINUE_EVALUATION_REPLACE_RESULT;
         }
 
+        boolean privateTenant = USER_TENANT.equals(requestedTenant) || user.getName().equals(requestedTenant);
+        String tenant = privateTenant ? user.getName() : requestedTenant;
+        String tenantAlias = tenantAliasName(dashboardsIndex, tenant);
+        Set<String> indices = requestedResolved.getAllIndices();
+        boolean targetsTenantIndex = indices.size() == 1 && indices.iterator().next().startsWith(tenantAlias);
+
+        boolean hasTenantAccess = (dashboardsIndexOnly || targetsTenantIndex)
+            && (privateTenant || tenantPrivilegesSupplier.get().hasTenantPrivilege(context, tenant, actionType));
+
+        // A sub-request may already target the tenant alias or its backing index.
+        if (targetsTenantIndex && hasTenantAccess) {
+            return ACCESS_GRANTED_REPLACE_RESULT;
+        }
+
+        if (dashboardsIndexOnly) {
+            if (!hasTenantAccess) {
+                return ACCESS_DENIED_REPLACE_RESULT;
+            }
+            // This grant bypasses index privileges, so DLS/FLS needs the rewritten target on the allow list.
+            applyDocumentAllowList(tenantAlias);
+            return newAccessGrantedReplaceResult(replaceIndex(request, dashboardsIndex, tenantAlias));
+        }
+
+        if (multiRequestExplicitlyTargetsTenantIndex(request, requestedResolved, dashboardsIndex)) {
+            return ACCESS_DENIED_REPLACE_RESULT;
+        }
         return CONTINUE_EVALUATION_REPLACE_RESULT;
+    }
+
+    private static boolean multiRequestExplicitlyTargetsTenantIndex(ActionRequest request, Resolved resolved, String dashboardsIndex) {
+        if (!(request instanceof BulkRequest
+            || request instanceof MultiGetRequest
+            || request instanceof MultiSearchRequest
+            || request instanceof MultiTermVectorsRequest)) {
+            return false;
+        }
+
+        // Broad queries may resolve to tenant indices that the caller never explicitly requested.
+        String prefix = dashboardsIndex + "_";
+        for (String index : resolved.getOriginalRequested()) {
+            if (index.startsWith(prefix)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void applyDocumentAllowList(String indexName) {
@@ -316,12 +257,7 @@ public class PrivilegesInterceptor {
         return null;
     }
 
-    private CreateIndexRequestBuilder replaceIndex(
-        final ActionRequest request,
-        final String oldIndexName,
-        final String newIndexName,
-        final String action
-    ) {
+    private CreateIndexRequestBuilder replaceIndex(final ActionRequest request, final String oldIndexName, final String newIndexName) {
         boolean kibOk = false;
         CreateIndexRequestBuilder createIndexRequestBuilder = null;
 
@@ -329,10 +265,6 @@ public class PrivilegesInterceptor {
             log.debug("{} index will be replaced with {} in this {} request", oldIndexName, newIndexName, request.getClass().getName());
         }
 
-        // handle msearch and mget
-        // in case of GET change the .kibana index to the userskibanaindex
-        // in case of Search add the usersDashboardsindex
-        // if (request instanceof CompositeIndicesRequest) {
         String[] newIndexNames = new String[] { newIndexName };
 
         // CreateIndexRequest
@@ -444,9 +376,6 @@ public class PrivilegesInterceptor {
     }
 
     private static boolean resolveToDashboardsIndexOrAlias(final Resolved requestedResolved, final String dashboardsIndexName) {
-        if (requestedResolved.isLocalAll()) {
-            return false;
-        }
         final Set<String> allIndices = requestedResolved.getAllIndices();
         if (allIndices.size() == 1 && allIndices.iterator().next().equals(dashboardsIndexName)) {
             return true;
